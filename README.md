@@ -1,13 +1,13 @@
 # prreview
 
-A local web app for the review of GitHub pull requests. It analyzes a pull request before the review starts.
-
-Phase 1 of `DESIGN.md` works now: the final diff, and the commit that added or deleted each line. Later phases add the AI stages.
+A local web app for the review of GitHub pull requests with AI help. One command analyzes the PR before the review starts. When you open the PR page, the results are ready.
 
 ## Requirements
 
 - Node.js 24 or later. There are no npm dependencies.
 - `git` and an authenticated `gh` CLI.
+- The Claude Code CLI (`claude`) for all stages except the Codex review, with a login that works in headless mode (see "Claude login").
+- The Codex CLI (`codex`) for the detailed first review (stage 11).
 
 ## Start
 
@@ -15,36 +15,78 @@ Phase 1 of `DESIGN.md` works now: the final diff, and the commit that added or d
 ./prreview.mjs init https://github.com/owner/repo/pull/123
 ```
 
-The command starts the server in the background if it is not active. It prints the URL of the review and the progress of the analysis. Open the URL in a browser.
-
-Other commands:
+The command starts the server in the background if it is not active. It prints the URL of the review and the progress of the analysis. Open the URL in a browser. You can also paste a PR URL on the start page: `http://127.0.0.1:8791`.
 
 ```bash
-./prreview.mjs update <PR URL>                              # analyze again after a new push
-./prreview.mjs init --repo <dir> --base <ref> --head <ref>  # analyze a local branch, no GitHub data
-./prreview.mjs serve                                        # run the server in the foreground
+./prreview.mjs init <PR URL> --pipeline quick           # quick, full (default) or bugs
+./prreview.mjs init <PR URL> --no-wait                  # do not wait for the analysis
+./prreview.mjs update <PR URL>                          # analyze again after a new push
+./prreview.mjs init --repo <dir> --base <ref> --head <ref>   # a local branch, no GitHub data
+./prreview.mjs serve                                    # run the server in the foreground
 ```
 
-You can also paste a PR URL into the start page: `http://127.0.0.1:8791`.
+The server listens on `127.0.0.1` only. To use it from a different machine, forward the port: `ssh -L 8791:127.0.0.1:8791 <host>`.
 
-## Data
+## What the analysis does
 
-All data is in `~/.prreview` (set `PRREVIEW_HOME` to change it):
+The full pipeline has 13 stages. The Pipeline tab shows each stage with its status, cost, output and thought process (the reasoning, the files that the agent read and its commands). You can run one stage again.
 
-- `db.sqlite`: the reviews.
-- `repos/`: one bare clone for each repository. The app never changes your checkouts.
-- `server.log`: the log of the background server.
-- `config.json`: optional settings.
+| # | Stage | Backend | Output |
+|---|---|---|---|
+| 1 | collect | git, gh | commits, files, hunks, review threads, force pushes, CI failures, churn |
+| 2 | provenance | git | the PR commit of each added and deleted line |
+| 3 | files | Claude | a description and a kind for each file |
+| 4 | units | Claude | change units with intent cards: what, why, the source of the why, quotes |
+| 5 | story | Claude | the PR as a story in reading order |
+| 6 | history | Claude | how the PR was built: approaches, review rounds, dropped code, CI fixes |
+| 7 | risk | Claude | a risk score and reasons for each hunk |
+| 8 | blast | git grep | the users of the changed symbols on two levels, and the tests |
+| 9 | scope | Claude | changes with no motivation, not in the description, or unrelated |
+| 10 | checklist | Claude | the repository checklist, item by item |
+| 11 | codex | Codex | bugs with a walkthrough and a fix, and related code |
+| 12 | verify | Claude | an independent attempt to refute each bug |
+| 13 | summary | Claude | the goal, the top risks, the questions for the author |
 
-A full clone of a large repository is slow. To borrow the objects of a local checkout, add it to `config.json`:
+The app checks each quote of the AI against its source and drops the quotes that fail. A "stated" motivation without a valid quote of the author becomes "inferred". The app also checks the files and lines of each bug walkthrough, and runs `git apply --check` on each fix.
+
+## The review page
+
+- **Overview**: summary, bugs, story, a risk treemap, unexplained changes, the checklist.
+- **Files**: the file tree with risk colors and descriptions, the diff with the commit of each line (hover), and a risk bar. Click a line to open its hunk in the side panel. The side panel shows the intent card, the commits, the bugs, the GitHub threads, the PR that wrote the replaced lines, the users of the changed code and the questions.
+- **Walkthrough**: the story step by step over the diff (`n`, `p`).
+- **Bugs**: the findings with the verification verdict. "Walk through" opens each code location of the bug in order. "Make comment" makes a draft with a GitHub `suggestion` block when the fix changes one hunk. "Ask Codex" continues the Codex session of the review.
+- **History**: the story of the development, the timeline, `range-diff` for each force push, and the code that the author added and then deleted.
+- **Since my review**: the PR changes since your last review on GitHub. Changes merged from the base branch are not shown.
+- **Blast radius**: a graph and a list of the users of each changed symbol, and the related code from Codex.
+- **Pipeline**: the stages, the costs and the thought process.
+
+Select lines in a diff to ask a question about them or to write a draft comment. Ctrl or Cmd adds a range, also in another file. The answer appears next to the code. Keys: `j`/`k` next and previous hunk, `v` mark the hunk viewed, `c` or `?` open the question box for the selection.
+
+The "viewed" mark of a hunk stays valid after a new push while the hunk content does not change. The "Export" API (`POST /api/reviews/<id>/export`) makes a pending GitHub review from the drafts. The app never submits a review.
+
+## Configuration
+
+All data is in `~/.prreview` (set `PRREVIEW_HOME` to change it). The port is 8791 (set `PRREVIEW_PORT`). The optional `~/.prreview/config.json` changes the defaults in `src/config.mjs`. The server reads it again for each analysis. Examples:
 
 ```json
-{ "references": { "ClickHouse/ClickHouse": "/home/ubuntu/ClickHouse" } }
+{
+  "references": { "ClickHouse/ClickHouse": "/home/ubuntu/ClickHouse" },
+  "claude": { "model": "sonnet", "models": { "verify": "opus" } },
+  "codex": { "effort": "xhigh", "timeout_min": 60, "split_focus": false },
+  "stages": { "story": { "backend": "codex", "effort": "medium" } },
+  "qa": { "backend": "claude" },
+  "checklists": { "owner/repo": ["A bug fix has a test."] },
+  "pipelines": { "fast-bugs": ["collect", "provenance", { "stage": "codex", "focus": ["Concurrency."] }, "summary"] }
+}
 ```
 
-If the local checkout is shallow, the clone uses the same history boundary. The analysis fails if the pull request started before that boundary.
+- `references`: a local checkout to borrow git objects from, so the first fetch of a large repository is fast. If the checkout is shallow, the clone has the same history boundary.
+- `backend`: the backend of all stages except `codex`. Set `"backend": "codex"` to use only Codex.
+- `max_worktrees`: the number of PR checkouts to keep (default 3). Each one is a full checkout of the PR head.
 
-The port is 8791 (set `PRREVIEW_PORT` to change it). The server listens on `127.0.0.1` only. To use it from a different machine, forward the port: `ssh -L 8791:127.0.0.1:8791 <host>`.
+## Claude login
+
+The server runs `claude -p` with no settings, hooks, plugins or MCP servers of the user, and with read-only tools. The child process needs a login that works without a terminal. If a stage fails with "OAuth session expired", run `claude setup-token` and start the server with `CLAUDE_CODE_OAUTH_TOKEN` set, or run `claude` and `/login` again.
 
 ## Tests
 
@@ -52,4 +94,4 @@ The port is 8791 (set `PRREVIEW_PORT` to change it). The server listens on `127.
 npm test
 ```
 
-The tests make a synthetic repository with a known history and compare the commit of each line with the known answer.
+The tests make synthetic repositories with a known history. Stub executables replace `claude`, `codex` and `gh`, so the tests have no AI cost. They check the line provenance through merges of the base branch, the cache, the Codex failure modes (quota, timeout, bad output), the quote checks, the review rounds, the blast radius and the export.

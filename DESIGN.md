@@ -1,55 +1,77 @@
 # Design decisions
 
-The build prompt is the specification. This file records the decisions that the prompt left open.
+The build prompt (`PROMPT.md`) is the specification. This file records the decisions that the prompt left open.
 
 ## What we reuse
 
-- `.claude/skills/diff-review` (ClickHouse repository): we reuse the vendored `@pierre/diffs` 1.2.12 bundle and the way its server gives the bundle to the browser. The renderer has syntax highlighting, split and unified modes, line selection and line annotations.
-- `.claude/skills/codex-review/run_review.py`: phase 4 uses its `codex exec` call as the model for stage 11.
-- `difit`, `pr-review-cockpit`, `patchdesk`: we did not build on them. We examined only their descriptions, not their source. None of them describes line provenance through merges of the base branch, which is the base of all later stages. Examine their UI again before phase 3 and phase 5.
+- `.claude/skills/diff-review` (ClickHouse repository): the vendored `@pierre/diffs` 1.2.12 bundle and the way to serve it. It gives syntax highlighting, split and unified diffs, whole-file views, line selection and annotations.
+- `.claude/skills/codex-review/run_review.py`: the model for the `codex exec` call.
+- `.claude/skills/review/SKILL.md`: the review rules that stage 11 gives to Codex for `ClickHouse/ClickHouse`.
+- `difit`, `pr-review-cockpit`, `patchdesk`: we examined only their descriptions, not their source. None of them describes line provenance through merges of the base branch, which is the base of all other stages.
 
 ## Stack
 
 - Node.js 24 with no npm dependencies: `node:http`, `node:sqlite`, `node:test`.
-- The frontend is one HTML file with plain JavaScript modules. There is no build step.
-- All git work uses the `git` CLI through `execFile`. No shell.
+- The frontend is plain JavaScript modules with no build step: `ui/app.mjs` (routes, data, live updates, shared parts), `ui/views.mjs` (the tabs), `ui/diff.mjs` (one renderer view).
+- All git work uses the `git` CLI with no shell.
 
 ## Processes and state
 
-- The server process is the only writer of `db.sqlite`. The CLI is an HTTP client. `prreview init` starts the server if it is not active.
-- The server runs one analysis at a time.
-- `init` is idempotent. A second `init` of the same pull request uses the same review and replaces its results.
-- If the server stops during an analysis, the next start runs that analysis again.
+- The server process is the only writer of `db.sqlite`. The CLI is an HTTP client and starts the server if it is not active.
+- One pipeline runs at a time. Questions run in parallel with it.
+- `init` of a known PR runs the pipeline again on the same review. Each stage runs again only when its input hash changed.
+- If the server stops during a run, the next start runs that pipeline again. Finished stages come from the cache.
+- Server-Sent Events (`/api/events`) push review, stage, trace and answer events to the browser.
 
-## Repository access
+## Pipeline engine (`src/pipeline.mjs`)
 
-- The server keeps one bare clone for each repository in `~/.prreview/repos`. It gets `refs/pull/N/head` and the base branch.
-- The base of a review is `git merge-base <base branch> <head>`. Thus the final diff never shows changes that came from a merge of the base branch.
-- Phase 1 needs no worktree: `git blame`, `git diff` and `git show` work on revisions. Phase 2 adds a worktree for each PR head, because the agents need a directory.
-- An optional reference checkout supplies objects through `objects/info/alternates`. If the reference is shallow, the clone copies its `shallow` file before each `git fetch`.
+- A stage has `needs` (it is skipped without them) and `uses` (it waits for them if they are in the same run, else it takes their newest output).
+- The input hash of a stage covers the base, the head, the outputs of its `needs` and `uses`, its prompt and system prompt, its backend, model and effort.
+- Stages 3, 7 and 12 also cache each agent call by its content (the hunks of a file, or a finding and the blobs of its files). After a push, only the calls with a changed input run again.
+- Each stage records its calls, tokens, cost, trace and raw events (`~/.prreview/events`).
+- An agent stage reads the PR data from the bundle (`~/.prreview/bundles/<id>`). A stage output from the same run that is not finished yet is left out of the bundle, so an agent never reads an output of an older head.
+- A failed stage stays failed. The app does not replace one backend with another. The reviewer can run the stage again or change its backend in the config.
+
+## Agents (`src/agents.mjs`)
+
+- Claude: `claude -p --output-format stream-json --json-schema ...`. The options `--setting-sources ""`, `--strict-mcp-config` and `--disable-slash-commands` keep out the settings, hooks, plugins and MCP servers of the user. The tools are `Read,Grep,Glob,Bash` with `--permission-mode dontAsk`, and `Bash` allows only read-only git commands. The prompt goes to stdin. The child gets no `CLAUDE*` variables of a parent session.
+- Codex: `codex exec -s read-only -c approval_policy=never --json --output-schema ... -o ...`. A follow-up question uses `codex exec resume <session>`.
+- The app checks each structured output against its schema (`src/schema.mjs`). The schemas are strict, as `--output-schema` needs.
 
 ## Line provenance (stage 2)
 
-- Added lines: `git blame --incremental <base>..<head> -- <file>`. Lines of a boundary commit are not PR lines.
-- Deleted lines: `git blame --reverse --incremental <base>..<head> -- <old file>` gives the last commit that has each line. The deleter is the oldest commit on the first-parent chain that is a descendant of that commit.
-- Deletions before a merge of the base branch: the reverse blame cannot see them, because the base is not an ancestor of those commits. For such lines the code maps the line back to the fork point with a forward blame. Then it repeats the reverse blame on the first-parent side of the merge. If the line exists on that side, the merge deleted it.
+- Added lines: `git blame --incremental <base>..<head>`. Lines of a boundary commit are not PR lines.
+- Deleted lines: `git blame --reverse` gives the last commit that has the line. The deleter is the oldest commit on the first-parent chain that descends from it.
+- Deletions before a merge of the base branch: the code maps the line back to the fork point with a forward blame and repeats the reverse blame on the first-parent side of the merge.
 - A merge commit gets only the lines that it changed itself: the conflict resolution.
-- Provenance covers each line that the blame gives to a PR commit. It does not depend on the hunks of a diff. The renderer in the browser calculates its own diff. In rare cases (repeated lines) it can mark a different line than the blame did. The UI then shows "No commit found for this line".
 
-## Data shape
+## Evidence checks (`src/evidence.mjs`)
 
-- `review`: one row for each pull request, with the commits as a JSON list and the raw GitHub data as JSON.
-- `file`: one row for each changed file, with its provenance as JSON ranges `[start, end, sha]`.
-- The app does not store file contents or commit diffs. Git gives them on demand.
+- A quote must be a substring of its source after whitespace normalization. Sources: commit messages (by SHA prefix), the PR title and body, review comments (by URL), linked issues, and code (`path:line` with 3 lines of slack).
+- The "history" stage refs must exist. An item with no valid ref is marked unverified.
+- Answers to questions mark quotes as `<q ref="...">`. The UI shows a failed quote struck through.
+
+## Review rounds (`src/rounds.mjs`)
+
+- "Since my review" applies the PR change at the old head to the new base with `git merge-file`, then compares the result with the new head. So changes from merges of the base branch do not show.
+- If the base changed the same lines, the file shows the raw change from the old head, marked "raw".
+- The old head is the `commit_id` of the newest review of the GitHub user of `gh`. The clone keeps a ref for each analyzed head, so a force push does not lose it.
+
+## Blast radius (`src/blast.mjs`)
+
+- Changed symbols: the function that encloses each hunk (from the hunk header) and the names that added lines define.
+- Users: `git grep -w -p` at the PR head, on two levels. A name with more than 300 matches is "too common".
+- ponytail: text search, not a call graph. Upgrade to an LSP or tree-sitter when grep gives too much noise.
 
 ## Safety
 
-- The server listens on `127.0.0.1` only. It rejects a request with a different `Host` or `Origin` header.
-- A PR URL must match `https://github.com/<owner>/<repo>/pull/<number>`.
-- Phase 1 runs no code from the pull request and calls no LLM.
+- The server listens on `127.0.0.1` only and rejects a request with a different `Host` or `Origin` header.
+- All agents are read-only. The app never runs code of the PR.
+- The export makes a pending review only. The server uses the `gh` login of the user that started it.
 
-## Not built in phase 1
+## Not built
 
-- The diff of each commit, the add-then-delete pairs and the CI results of older heads. Stage 6 needs them. Git and GitHub give them on demand.
-- The pipeline engine with a cache for each stage. Phase 2 adds it.
-- The force push in the synthetic test repository. A local repository has no GitHub timeline. Phase 3 adds the test with `git range-diff`.
+- The sandbox that runs the trigger of a bug (an opt-in in the prompt). The verifier reads code only.
+- A team deployment with GitHub OAuth.
+- A UI button for the export. The API exists (`POST /api/reviews/<id>/export`). The drafts show in the diff.
+- UI tests in the repository. The UI was checked by hand in headless Chrome on a real PR.

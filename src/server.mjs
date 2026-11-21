@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { json, now, openDb } from './db.mjs';
 import { APP, loadConfig, loadPipelines } from './config.mjs';
-import { gitIn } from './git.mjs';
+import { gitIn, run } from './git.mjs';
 import { latestOutputs, loadReview, Pipelines } from './pipeline.mjs';
 import { Questions } from './qa.mjs';
 import { exportDrafts } from './github.mjs';
@@ -43,7 +43,7 @@ function parseSource(body) {
   throw new HttpError(400, 'expected {url: <GitHub PR URL>} or {dir, base, head}');
 }
 
-const hunkView = ({ lines, added, deleted, ...h }) => h;
+const hunkView = ({ lines, ...h }) => h;
 
 export async function startServer({ home, port }) {
   mkdirSync(home, { recursive: true });
@@ -130,6 +130,40 @@ export async function startServer({ home, port }) {
       if (!path || path.includes('..')) throw new HttpError(400, 'bad path');
       const content = await gitIn(review.repo_dir)('show', `${rev}:${path}`).catch(() => null);
       return { path, rev, content: need(content, `no such file at ${rev.slice(0, 10)}: ${path}`) };
+    },
+
+    // who wrote the old lines that the PR replaces, and in which PR
+    'GET /api/reviews/:id/origin': async ({ id }, _, query) => {
+      const { review, files } = reviewOr404(id);
+      const f = need(files.find((x) => x.path === query.get('path')), 'no such file');
+      const [start, end] = [+query.get('start'), +query.get('end')];
+      if (!(start >= 1 && end >= start)) throw new HttpError(400, 'bad line range');
+      const out = await gitIn(review.repo_dir)('blame', '--porcelain', '-L', `${start},${end}`, review.base, '--', f.oldPath ?? f.path);
+      const commits = new Map();
+      let cur = null;
+      for (const line of out.split('\n')) {
+        const m = /^([0-9a-f]{40}) \d+ \d+/.exec(line);
+        if (m) {
+          if (!commits.has(m[1])) commits.set(m[1], { sha: m[1], summary: '', lines: 0, boundary: false });
+          cur = commits.get(m[1]);
+          cur.lines++;
+        } else if (cur && line.startsWith('summary ')) cur.summary = line.slice(8);
+        else if (cur && line === 'boundary') cur.boundary = true;
+      }
+      const list = [...commits.values()];
+      if (review.source.number) {
+        const { owner, repo } = review.source;
+        const gh = loadConfig(home).gh.bin;
+        for (const c of list.slice(0, 5)) {
+          if (c.boundary) continue;
+          const prs = JSON.parse((await run(gh, ['api', `repos/${owner}/${repo}/commits/${c.sha}/pulls`])).stdout);
+          const pr = prs.find((p) => p.merged_at) ?? prs[0];
+          // the first paragraph that is not a template line
+          const intro = (pr?.body ?? '').replace(/\r/g, '').split(/\n\s*\n/).map((p) => p.trim()).find((p) => p && !/^(I hereby agree|<!--|#+ |Changelog category)/.test(p)) ?? '';
+          if (pr) c.pr = { number: pr.number, title: pr.title, url: pr.html_url, intro: intro.slice(0, 600) };
+        }
+      }
+      return list;
     },
 
     'POST /api/reviews/:id/run': ({ id }, body) => {

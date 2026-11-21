@@ -1,5 +1,5 @@
 // runs stage 1 (collect) and stage 2 (line provenance) for one review
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { gitIn } from './git.mjs';
 import { collectGit, collectGithub } from './collect.mjs';
@@ -11,14 +11,16 @@ async function fetchPr(home, { owner, repo, number }, baseBranch) {
   if (!existsSync(dir)) {
     mkdirSync(join(home, 'repos'), { recursive: true });
     await gitIn(home)('init', '-q', '--bare', dir);
-    // optional local checkout to borrow objects from: {"references": {"owner/repo": "/path"}}
-    const config = join(home, 'config.json');
-    const reference = existsSync(config) ? JSON.parse(readFileSync(config, 'utf8')).references?.[`${owner}/${repo}`] : null;
-    if (reference) {
-      const common = (await gitIn(reference)('rev-parse', '--path-format=absolute', '--git-common-dir')).trim();
-      writeFileSync(join(dir, 'objects', 'info', 'alternates'), join(common, 'objects') + '\n');
-    }
     await gitIn(dir)('remote', 'add', 'origin', `https://github.com/${owner}/${repo}.git`);
+  }
+  // optional local checkout to borrow objects from: {"references": {"owner/repo": "/path"}}
+  const config = join(home, 'config.json');
+  const reference = existsSync(config) ? JSON.parse(readFileSync(config, 'utf8')).references?.[`${owner}/${repo}`] : null;
+  if (reference) {
+    const common = (await gitIn(reference)('rev-parse', '--path-format=absolute', '--git-common-dir')).trim();
+    writeFileSync(join(dir, 'objects', 'info', 'alternates'), join(common, 'objects') + '\n');
+    // a shallow reference has a cut history, the clone must have the same boundary
+    if (existsSync(join(common, 'shallow'))) copyFileSync(join(common, 'shallow'), join(dir, 'shallow'));
   }
   await gitIn(dir)(
     '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',

@@ -183,7 +183,7 @@ export function onSelect(range) {
 // start page
 async function showStart() {
   $('tabs').hidden = true;
-  for (const id of ['status', 'gh', 'style']) $(id).hidden = true;
+  for (const id of ['status', 'gh', 'style', 'export']) $(id).hidden = true;
   $('title').textContent = '';
   document.title = 'prreview';
   const rows = await api('GET', '/api/reviews');
@@ -217,6 +217,8 @@ function renderHeader() {
   Object.assign($('status'), { hidden: false, className: `badge ${r.status}`, textContent: r.status === 'running' && r.progress ? r.progress : r.status, title: r.error ?? '' });
   $('gh').hidden = !r.source.number;
   if (r.source.number) $('gh').href = `https://github.com/${r.source.owner}/${r.source.repo}/pull/${r.source.number}`;
+  const drafts = S.data.drafts.filter((d) => !d.exported_at).length;
+  Object.assign($('export'), { hidden: !(drafts && r.source.number), textContent: `Export ${drafts} drafts`, title: 'Make a pending GitHub review from the drafts' });
   $('style').hidden = false;
   $('style').textContent = S.style === 'split' ? 'Unified view' : 'Split view';
   const findings = (S.results.codex?.findings ?? []).filter((f) => index().verdict.get(f.id)?.verdict !== 'refuted').length;
@@ -325,6 +327,15 @@ addEventListener('mousedown', (e) => {
   S.ctrl = e.ctrlKey || e.metaKey;
   const path = e.composedPath();
   if (!$('popover').hidden && !path.includes($('popover')) && !path.some((n) => n.classList?.contains('diffhost'))) $('popover').hidden = true;
+});
+$('export').addEventListener('click', async () => {
+  const n = S.data.drafts.filter((d) => !d.exported_at).length;
+  if (!confirm(`Make a pending GitHub review with ${n} draft comments? It stays pending until you submit it on GitHub.`)) return;
+  try {
+    const res = await api('POST', `/api/reviews/${S.id}/export`);
+    toast(`Pending review ${res.id} with ${res.comments} comments. Submit it on GitHub.`, 8000);
+    await reload();
+  } catch (err) { toast(err.message, 8000); }
 });
 $('style').addEventListener('click', () => {
   S.style = S.style === 'split' ? 'unified' : 'split';

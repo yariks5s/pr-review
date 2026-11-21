@@ -73,5 +73,4 @@ The build prompt (`PROMPT.md`) is the specification. This file records the decis
 
 - The sandbox that runs the trigger of a bug (an opt-in in the prompt). The verifier reads code only.
 - A team deployment with GitHub OAuth.
-- A UI button for the export. The API exists (`POST /api/reviews/<id>/export`). The drafts show in the diff.
 - UI tests in the repository. The UI was checked by hand in headless Chrome on a real PR.

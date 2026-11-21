@@ -264,8 +264,12 @@ export async function startServer({ home, port }) {
       const question = String(body.question ?? '').trim();
       if (!question) throw new HttpError(400, 'expected a question');
       const ranges = Array.isArray(body.ranges) ? body.ranges.filter((r) => typeof r.path === 'string' && ['additions', 'deletions'].includes(r.side) && r.start >= 1 && r.end >= r.start) : [];
-      if (!ranges.length && !body.finding) throw new HttpError(400, 'expected {ranges} or {finding}');
-      const tid = await questions.start(id, body.finding ? { finding: String(body.finding) } : { ranges }, question);
+      const anchor = body.finding ? { finding: String(body.finding) }
+        : typeof body.file === 'string' && body.file && !body.file.split('/').includes('..') ? { file: body.file }
+        : body.scope === 'pr' ? { scope: 'pr' }
+        : ranges.length ? { ranges } : null;
+      if (!anchor) throw new HttpError(400, 'expected {ranges}, {file}, {scope: "pr"} or {finding}');
+      const tid = await questions.start(id, anchor, question);
       return questions.thread(tid);
     },
     'POST /api/threads/:id': ({ id }, body) => {

@@ -132,6 +132,19 @@ function treemap(app) {
   return svg;
 }
 
+// the questions about the whole PR, with a field to ask one
+function prQuestions(app) {
+  const { S, h, api, toast } = app;
+  const list = S.data.threads.filter((t) => t.kind === 'pr');
+  const input = h('input', { className: 'grow', placeholder: 'Ask about the whole PR or the code base, for example: Is anything missing from this PR?', onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Enter') send(); } });
+  const send = async () => {
+    if (!input.value.trim()) return;
+    try { await api('POST', `/api/reviews/${S.id}/threads`, { scope: 'pr', question: input.value.trim() }); input.value = ''; await app.reload(); } catch (err) { toast(err.message); }
+  };
+  return h('div', { style: 'margin-top:14px' }, h('div', { className: 'row' }, input, h('button', { className: 'primary', onclick: send }, 'Ask')),
+    list.length ? [h('h3', {}, 'Questions about the PR'), list.map((t) => app.threadNode(t))] : '');
+}
+
 export function overview(app) {
   const { S, h, badge, index } = app;
   const { review, github, files, commits, run } = S.data;
@@ -154,6 +167,7 @@ export function overview(app) {
       h('span', { className: 'muted' }, `${commits.length} commits · ${files.length} files · `), h('span', { className: 'plus mono' }, `+${add}`), h('span', { className: 'minus mono' }, `−${del}`),
       (github?.pr.labels ?? []).map((l) => badge(l, 'unknown'))),
     failed.length ? h('div', { className: 'card', style: 'margin-top:10px' }, h('b', { className: 'error' }, `${failed.length} stages failed: `), failed.map((s) => s.stage).join(', '), ' · ', h('a', { href: app.link('pipeline') }, 'open the pipeline')) : '',
+    prQuestions(app),
     h('h3', {}, 'Summary'),
     r.summary ? h('div', {}, h('p', {}, r.summary.goal),
       r.summary.top_risks.length ? h('div', {}, h('b', {}, 'Top risks'), h('ul', {}, r.summary.top_risks.map((x) => h('li', {}, x.text, ' ', x.hunks.filter((id) => ix.hunks.has(id)).map((id) => h('a', { href: app.link('files', fileOfHunk(id), id), className: 'mono', style: 'margin-left:6px' }, id)))))) : '',
@@ -334,6 +348,15 @@ function renderNote(app, n) {
   return box;
 }
 
+// the questions about a whole file, with a button to ask one
+function fileQuestions(app, path) {
+  const { S, h } = app;
+  const list = S.data.threads.filter((t) => t.kind === 'file' && t.anchor.file === path);
+  return h('div', { style: 'margin:10px 0' },
+    list.length ? [h('h3', {}, 'Questions about this file'), list.map((t) => app.threadNode(t))] : '',
+    h('button', { className: 'small', onclick: () => app.askDialog({ file: path }) }, 'Ask about this file'));
+}
+
 // a collapsed section of the side panel; the open state of each kind of section is remembered
 function section(app, key, title, count, body, open = false) {
   const { h } = app;
@@ -350,9 +373,10 @@ function sidePanel(app, path, hunk, file) {
   const add = (...children) => side.append(h('div', {}, ...children));
   const f = S.data.files.find((x) => x.path === path);
   const desc = (S.results.files?.files ?? []).find((x) => x.path === path);
+  const fileThreads = fileQuestions(app, path);
   if (!hunk) {
     add(h('h3', {}, 'File'), desc ? h('div', {}, desc.summary, ' ', badge(desc.kind, 'unknown')) : h('div', { className: 'muted' }, 'No description yet.'),
-      h('p', { className: 'muted', style: 'font-size:12px' }, 'Click a line to see its hunk. Select lines to ask a question.'));
+      h('p', { className: 'muted', style: 'font-size:12px' }, 'Click a line to see its hunk. Select lines to ask a question.'), fileThreads);
     return side;
   }
   const hk = ix.hunks.get(hunk);
@@ -401,6 +425,7 @@ function sidePanel(app, path, hunk, file) {
       : h('div', { className: 'muted', style: 'margin:8px 0' }, 'No intent card yet.'),
     findings.length ? h('div', { className: 'bugs-here' }, findings.map((fd) => h('div', {}, badge(fd.severity), ' ', h('a', { href: app.link('bugs', fd.id) }, fd.title)))) : '',
     threads.length ? threads.map((t) => app.threadNode(t)) : '',
+    fileThreads,
     // the rest is collapsed
     unit ? section(app, 'intent', 'Intent details', unit.evidence.length ? `· ${unit.evidence.length} quotes` : null, details) : '',
     unit?.questions_for_author?.length ? section(app, 'questions', 'Questions for the author', unit.questions_for_author.length, h('ul', {}, unit.questions_for_author.map((q) => h('li', {}, q)))) : '',
@@ -450,7 +475,8 @@ export async function files(app, { refresh }) {
     h('div', { className: 'filebar' }, h('span', { className: `st ${f.status}` }, f.status), h('b', { className: 'mono ellipsis' }, f.oldPath ? `${f.oldPath} → ${f.path}` : f.path),
       desc ? h('span', { className: 'muted ellipsis grow', title: desc.summary }, desc.summary) : h('span', { className: 'grow' }),
       h('button', { className: 'small', onclick: async () => { for (const hk of f.hunks) await app.api('POST', `/api/reviews/${S.id}/viewed`, { hash: hk.hash, viewed: true }); await app.reload(); } }, 'Mark file viewed'),
-      f.status !== 'D' ? h('button', { className: 'small', title: 'Show the unchanged lines too', onclick: () => { S.wholeFile = !S.wholeFile; files(app, { refresh: false }); } }, S.wholeFile ? 'Changes only' : 'Whole file') : ''),
+      f.status !== 'D' ? h('button', { className: 'small', title: 'Show the unchanged lines too', onclick: () => { S.wholeFile = !S.wholeFile; files(app, { refresh: false }); } }, S.wholeFile ? 'Changes only' : 'Whole file') : '',
+      h('button', { className: 'small', onclick: () => app.askDialog({ file: path }) }, 'Ask about this file')),
     h('div', { className: 'diffwrap' }, host, bar));
   layout(app, treeNode(app, path), gutter(app, 'tree'), center, gutter(app, 'side'), h('aside', { id: 'side' }, h('div', { className: 'empty' }, 'Loading…')));
   Object.assign(ON, { path, style: S.style, head: S.data.review.head, hunk: hunkFromTarget, target });
@@ -527,10 +553,10 @@ async function outsideFile(app, path, range) {
   const center = h('section', { id: 'center' },
     openTabs(app, path),
     h('div', { className: 'filebar' }, h('b', { className: 'mono ellipsis' }, path), badge('not changed in this PR', 'unknown'), h('span', { className: 'grow' }),
-      h('span', { className: 'muted' }, `PR head ${app.short(S.data.review.head)}`)),
+      h('span', { className: 'muted' }, `PR head ${app.short(S.data.review.head)}`), h('button', { className: 'small', onclick: () => app.askDialog({ file: path }) }, 'Ask about this file')),
     h('div', { className: 'diffwrap' }, host));
   const side = h('aside', { id: 'side' }, h('h3', {}, 'File'), h('p', { className: 'muted' }, 'The PR does not change this file. The view shows it at the PR head.'),
-    h('p', {}, h('a', { href: app.link('files') }, 'Back to the changed files')));
+    h('p', {}, h('a', { href: app.link('files') }, 'Back to the changed files')), fileQuestions(app, path));
   layout(app, treeNode(app, path), gutter(app, 'tree'), center, gutter(app, 'side'), side);
   Object.assign(ON, { path, target: range ? `L${range[0]}` : null });
   try {

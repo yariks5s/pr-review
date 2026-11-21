@@ -197,6 +197,29 @@ test('the other quick questions are instant too', async () => {
   assert.equal(t.calls().length, before);
 });
 
+test('a question about a whole file gets the file, its diff and its analysis', async () => {
+  const { body: th } = await t.api('POST', `/api/reviews/${id}/threads`, { file: 'a.txt', question: 'What does this file do?' });
+  assert.equal(th.kind, 'file');
+  await t.until(async () => (await t.get(`/api/reviews/${id}`)).threads.find((x) => x.id === th.id).messages.some((m) => m.role === 'assistant' && m.status === 'done'));
+  const call = t.calls().filter((c) => c.bin === 'claude' && c.task === 'ask').at(-1);
+  for (const s of ['File a.txt', 'Diff of the file', 'The file at the PR head', 'Intent cards', 'Risk', 'Bugs in this file', 'Question']) {
+    assert.ok(call.sections.some((x) => x.startsWith(s)), `section ${s}: ${call.sections.join(' | ')}`);
+  }
+  assert.match(call.prompt, /a3-pr/);
+});
+
+test('a question about the whole PR gets the story, the risk and the whole diff', async () => {
+  const { body: th } = await t.api('POST', `/api/reviews/${id}/threads`, { scope: 'pr', question: 'What is the riskiest part?' });
+  assert.equal(th.kind, 'pr');
+  await t.until(async () => (await t.get(`/api/reviews/${id}`)).threads.find((x) => x.id === th.id).messages.some((m) => m.role === 'assistant' && m.status === 'done'));
+  const call = t.calls().filter((c) => c.bin === 'claude' && c.task === 'ask').at(-1);
+  for (const s of ['The whole PR', 'Story', 'How the PR was built', 'The riskiest hunks', 'Diff of the PR', 'Changed files', 'Question']) {
+    assert.ok(call.sections.some((x) => x.startsWith(s)), `section ${s}: ${call.sections.join(' | ')}`);
+  }
+  assert.match(call.prompt, /moved\.txt/);
+  assert.equal((await t.api('POST', `/api/reviews/${id}/threads`, { question: 'no anchor' })).status, 400);
+});
+
 test('"Ask Codex" resumes the Codex session of the finding', async () => {
   const { body: thread } = await t.api('POST', `/api/reviews/${id}/threads`, { finding: 'F1', question: 'Is it real?' });
   const m = await t.until(async () => {

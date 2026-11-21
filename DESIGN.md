@@ -72,6 +72,8 @@ A question about selected code goes to the agent with the facts that most questi
 
 On PR #132815 with Codex at `medium` effort, the question "What can this break?" on `filterPushDown.cpp:1510-1514` took 23 s and 3 tool calls before the pack, and 10 s and no tool calls with it. A question about motivation on `RollupStep.h:27-29` took 7 s and no tool calls.
 
+Questions about a whole file (`Questions.fileContext`) and about the whole PR (`Questions.prContext`) get the same shared overview first, then their own part. On PR #132815 with Codex at `medium`, "What can the changes in this file break?" on `filterPushDown.cpp` took 17 s and "Is anything missing from this PR?" took 8 s, both with no tool calls.
+
 ## Instant answers to the quick questions
 
 The five quick questions get an answer from the stage outputs and git, with no AI call (`Questions.instant` in `src/qa.mjs`):

@@ -70,9 +70,10 @@ export class Questions {
     const finding = selection.finding ? latestOutputs(this.db, reviewId).codex?.findings.find((f) => f.id === selection.finding) : null;
     if (selection.finding && !finding?.session) throw Object.assign(new Error('the finding has no Codex session'), { status: 400 });
     const backend = finding ? 'codex' : config.qa.backend;
+    const kind = finding ? 'finding' : selection.file ? 'file' : selection.scope === 'pr' ? 'pr' : 'code';
     const id = Number(this.db.prepare('INSERT INTO thread (review_id, kind, anchor, backend, session_id, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
-      reviewId, finding ? 'finding' : 'code', JSON.stringify(selection), backend, finding?.session ?? null, now()).lastInsertRowid);
-    const key = !finding && quickKey(question);
+      reviewId, kind, JSON.stringify(selection), backend, finding?.session ?? null, now()).lastInsertRowid);
+    const key = kind === 'code' && quickKey(question);
     if (!key) {
       this.ask(id, question);
       return id;
@@ -113,7 +114,7 @@ export class Questions {
       // a new AI session gets the context pack and what the thread already says
       const earlier = t.messages.filter((m) => m.status === 'done').map((m) => `${m.role === 'user' ? 'Q' : `A (${m.source === 'analysis' ? 'from the analysis' : 'AI'})`}: ${m.text}`);
       const history = earlier.length ? `## Earlier in this thread\n\n${earlier.join('\n\n')}` : '';
-      prompt = render('ask', { ...this.context(review, files, await this.facts(review, files, t.anchor.ranges)), history, question });
+      prompt = render('ask', { ...(await this.pack(review, files, t.anchor)), history, question });
     }
     const settings = finding ? stageSettings(config, 'codex') : qaSettings(config);
     let text = '';
@@ -132,22 +133,38 @@ export class Questions {
   }
 
   // what the analysis and git know about the selected ranges
-  async facts(review, files, ranges) {
+  // the stage outputs and the maps that all the answers use
+  base(review) {
     const git = gitIn(review.repo_dir);
     const out = latestOutputs(this.db, review.id);
-    const prov = out.provenance ?? {};
-    const units = out.units?.units ?? [];
     const verdict = new Map((out.verify?.results ?? []).map((r) => [r.finding_id, r]));
-    const findings = (out.codex?.findings ?? []).filter((f) => verdict.get(f.id)?.verdict !== 'refuted');
-    const commits = new Map(review.commits.map((c) => [c.sha, c]));
-    const desc = new Map((out.files?.files ?? []).map((f) => [f.path, f]));
-    const risk = new Map((out.risk?.hunks ?? []).map((r) => [r.hunk_id, r]));
     const shown = new Map();
-    const show = (rev, path) => {
-      const key = `${rev}:${path}`;
-      if (!shown.has(key)) shown.set(key, git('show', key).catch(() => null));
-      return shown.get(key);
+    return {
+      git, out, verdict,
+      prov: out.provenance ?? {},
+      units: out.units?.units ?? [],
+      findings: (out.codex?.findings ?? []).filter((f) => verdict.get(f.id)?.verdict !== 'refuted'),
+      commits: new Map(review.commits.map((c) => [c.sha, c])),
+      desc: new Map((out.files?.files ?? []).map((f) => [f.path, f])),
+      risk: new Map((out.risk?.hunks ?? []).map((r) => [r.hunk_id, r])),
+      show: (rev, path) => {
+        const key = `${rev}:${path}`;
+        if (!shown.has(key)) shown.set(key, git('show', key).catch(() => null));
+        return shown.get(key);
+      },
     };
+  }
+
+  // the context pack for an anchor: selected ranges, a whole file, or the whole PR
+  async pack(review, files, anchor) {
+    if (anchor.file) return this.fileContext(review, files, anchor.file);
+    if (anchor.scope === 'pr') return this.prContext(review, files);
+    return this.context(review, files, await this.facts(review, files, anchor.ranges));
+  }
+
+  async facts(review, files, ranges) {
+    const b = this.base(review);
+    const { git, out, prov, units, verdict, findings, commits, desc, risk, show } = b;
     const items = [];
     for (const r of ranges) {
       const f = files.find((x) => x.path === r.path);
@@ -199,15 +216,16 @@ export class Questions {
         related: (out.codex?.related_code ?? []).filter((x) => (x.symbol && words.has(x.symbol)) || x.file === r.path).slice(0, 8),
       });
     }
-    return { review, files, out, units, verdict, findings, desc, items, git };
+    return { ...b, review, files, items };
   }
 
   // the context pack for the AI: an overview that all questions of the review share, then the facts about the selection
-  context(review, files, facts) {
-    const { out, units, verdict, findings, desc } = facts;
+  // the overview that all questions of the review share; it comes first, so the prompt cache can reuse it
+  overview(review, files, b) {
+    const { out, units, verdict, findings, desc } = b;
     const pr = review.github?.pr;
     const where = (f) => (f.walkthrough[0] ? `${f.walkthrough[0].file}:${f.walkthrough[0].lines[0]}` : '');
-    const overview = [
+    return [
       '## PR',
       pr ? `#${pr.number} ${pr.title} (by ${pr.author}, into ${pr.base})\n\n${clip(pr.body || '(no description)', 1500)}` : `Local review: ${review.title}`,
       out.summary ? `Goal: ${out.summary.goal}` : '',
@@ -221,6 +239,12 @@ export class Questions {
         `  Locations: ${f.walkthrough.map((s) => `${s.file}:${s.lines.join('-')}`).join(', ')}`,
         verdict.get(f.id) ? `  Verification: ${clip(verdict.get(f.id).reasons, 400)}` : ''].filter(Boolean).join('\n')).join('\n') || (out.codex ? 'None.' : 'The Codex review did not run.'),
     ].filter(Boolean).join('\n\n');
+  }
+
+  // the context pack for selected ranges
+  context(review, files, facts) {
+    const { verdict, desc } = facts;
+    const overview = this.overview(review, files, facts);
 
     const selection = facts.items.map((x, i) => {
       const { r, f, old } = x;
@@ -247,6 +271,70 @@ export class Questions {
       ].filter(Boolean).join('\n\n');
     }).join('\n\n');
     return { overview, selection };
+  }
+
+  // the context pack for a whole file
+  async fileContext(review, files, path) {
+    const b = this.base(review);
+    const { out, units, verdict, findings, commits, desc, risk, prov, show } = b;
+    const f = files.find((x) => x.path === path);
+    const content = (await show(review.head, path)) ?? (f ? await show(review.base, f.oldPath ?? path) : null) ?? '';
+    const lang = (path.split('.').pop() ?? '').replace(/[^\w]/g, '');
+    const lines = content.split('\n');
+    const diff = (f?.hunks ?? []).map((h) => `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@ ${h.header}\n${h.lines.join('\n')}`).join('\n');
+    // a long file: the functions around the hunks
+    let body;
+    if (lines.length <= 1200) body = numbered(lines, 1, lines.length);
+    else {
+      const parts = (f?.hunks ?? []).map((h) => aroundRange(content, h.newStart, h.newStart + Math.max(h.newLines, 1) - 1));
+      body = parts.length ? `${parts.slice(0, 6).map(([a, e]) => numbered(lines, a, e)).join('\n     ...\n')}\n\nThe file has ${lines.length} lines. The rest is in the checkout at ${path}.`
+        : `${numbered(lines, 1, 300)}\n\nThe file has ${lines.length} lines. The rest is in the checkout at ${path}.`;
+    }
+    const shas = [...new Set(['additions', 'deletions'].flatMap((side) => (prov[path]?.[side] ?? []).map(([, , sha]) => sha)))];
+    const cards = units.filter((u) => u.hunks.some((id) => id.startsWith(`${path}#`)));
+    const risks = (f?.hunks ?? []).filter((h) => risk.has(h.id)).map((h) => risk.get(h.id));
+    const bugs = findings.filter((x) => x.walkthrough.some((s) => s.file === path));
+    const threads = (review.github?.threads ?? []).filter((t) => t.path === path);
+    const symbols = (out.blast?.symbols ?? []).filter((x) => x.defined_in.some((d) => d.file === path)).slice(0, 8);
+    const related = (out.codex?.related_code ?? []).filter((x) => x.file === path).slice(0, 8);
+    const selection = [
+      `## File ${path}`,
+      f ? `${f.status === 'A' ? 'Added' : f.status === 'D' ? 'Deleted' : f.status === 'R' ? `Renamed from ${f.oldPath}` : 'Modified'} by the PR, +${f.additions} -${f.deletions}.${desc.get(path) ? ` ${desc.get(path).summary}` : ''}` : 'The PR does not change this file.',
+      shas.length ? `### PR commits that changed this file\n${shas.map((x) => commits.get(x)).filter(Boolean).map((c) => `- ${c.sha.slice(0, 10)} (${c.author}): ${c.subject}`).join('\n')}` : '',
+      f ? `### Diff of the file\n\`\`\`diff\n${clip(diff, 30000)}\n\`\`\`` : '',
+      `### The file at the PR head\n\`\`\`${lang}\n${clip(body, 80000)}\n\`\`\``,
+      cards.length ? `### Intent cards\n${cards.map((u) => `- ${u.unit_id} ${u.title} (${u.kind}). What: ${u.what} Why [${u.why_source}]: ${u.why ?? 'unknown'}${u.questions_for_author.map((q) => `\n  open question: ${q}`).join('')}`).join('\n')}` : '',
+      risks.length ? `### Risk\n${risks.map((k) => `- ${k.hunk_id}: ${k.score}/100, ${[...k.reasons, ...k.signals].join('; ')}`).join('\n')}` : '',
+      `### Bugs in this file\n${bugs.map((x) => `- ${x.id} (${x.severity}, ${verdict.get(x.id)?.verdict ?? 'not verified'}): ${x.title}. Locations: ${x.walkthrough.map((s) => `${s.file}:${s.lines.join('-')}`).join(', ')}`).join('\n') || 'None.'}`,
+      threads.length ? `### Review threads on this file\n${threads.map((t) => `- line ${t.line ?? t.originalLine} (${t.resolved ? 'resolved' : 'open'}): ${t.comments.map((c) => `${c.author}: ${clip(c.body, 300).replace(/\n/g, ' ')}`).join(' / ')}`).join('\n')}` : '',
+      symbols.length ? `### Symbols that the PR changes in this file, and their users\n${symbols.map((x) => `- ${x.name}: ${x.too_common ? 'too common for a text search' : `${x.users.length} users`}${x.users.slice(0, 6).map((u) => `\n  ${u.file}:${u.line}${u.function ? ` in ${u.function}` : ''}`).join('')}`).join('\n')}` : '',
+      related.length ? `### Related code that the Codex review found\n${related.map((c) => `- ${c.file}:${c.lines.join('-')} (${c.relation}): ${c.why_relevant}`).join('\n')}` : '',
+    ].filter(Boolean).join('\n\n');
+    return { overview: this.overview(review, files, b), selection };
+  }
+
+  // the context pack for the whole PR; for the rest of the code base the agent searches the checkout
+  async prContext(review, files) {
+    const b = this.base(review);
+    const { out, risk, units } = b;
+    const story = out.story?.steps ?? [];
+    const top = [...risk.values()].sort((a, c) => c.score - a.score).slice(0, 8);
+    const fails = (out.checklist?.items ?? []).filter((x) => x.verdict === 'fail');
+    const flags = [...(out.scope?.not_mentioned ?? []).map((x) => `${x.unit_id} is not in the description: ${x.reason}`), ...(out.scope?.unrelated ?? []).map((x) => `${x.unit_id} looks unrelated to the goal: ${x.reason}`)];
+    const questions = [...(out.summary?.questions_for_author ?? []), ...units.flatMap((u) => u.questions_for_author.map((q) => `${u.unit_id}: ${q}`))];
+    const diff = files.map((f) => `diff ${f.oldPath ?? f.path} -> ${f.path} (${f.status})\n${f.hunks.map((h) => `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@ ${h.header}\n${h.lines.join('\n')}`).join('\n')}`).join('\n');
+    const selection = [
+      '## The whole PR',
+      'The question is about the whole PR or the code base. The checkout of the PR head is the current directory: search it for the code that the context pack does not have.',
+      story.length ? `### Story\n${story.map((s, i) => `${i + 1}. ${s.title}: ${s.explanation} (${s.units.join(', ')})`).join('\n')}` : '',
+      out.history?.story?.length ? `### How the PR was built\n${out.history.story.map((x) => `- ${x.kind}: ${x.text}`).join('\n')}` : '',
+      top.length ? `### The riskiest hunks\n${top.map((k) => `- ${k.hunk_id}: ${k.score}/100, ${[...k.reasons, ...k.signals].join('; ')}`).join('\n')}` : '',
+      fails.length ? `### Failed checklist items\n${fails.map((x) => `- ${x.item}: ${x.explanation}`).join('\n')}` : '',
+      flags.length ? `### Scope\n${flags.map((x) => `- ${x}`).join('\n')}` : '',
+      questions.length ? `### Open questions for the author\n${questions.map((q) => `- ${q}`).join('\n')}` : '',
+      `### Diff of the PR\n\`\`\`diff\n${diff.length > 40000 ? `${diff.slice(0, 40000)}\n... The diff is longer. The whole diff is in the bundle, in final.diff.` : diff}\n\`\`\``,
+    ].filter(Boolean).join('\n\n');
+    return { overview: this.overview(review, files, b), selection };
   }
 
   // the answer to a quick question, built from the analysis with no AI call

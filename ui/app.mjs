@@ -149,7 +149,8 @@ export async function openSource(path, line = 1, rev = 'head', range = null) {
 export function threadNode(t, { compact = false } = {}) {
   const box = h('div', { className: compact ? '' : 'card' });
   const by = t.messages.some((m) => m.source === 'agent') ? t.backend : 'analysis';
-  if (!compact) box.append(h('div', { className: 'head' }, h('span', { className: 't' }, t.kind === 'finding' ? `Codex · ${t.anchor.finding}` : t.anchor.ranges.map((r) => `${r.path}:${r.start}-${r.end}`).join(', ')), badge(by, 'unknown')));
+  const title = t.kind === 'finding' ? `Codex · ${t.anchor.finding}` : t.kind === 'file' ? `File · ${t.anchor.file.split('/').pop()}` : t.kind === 'pr' ? 'The whole PR' : t.anchor.ranges.map((r) => `${r.path}:${r.start}-${r.end}`).join(', ');
+  if (!compact) box.append(h('div', { className: 'head' }, h('span', { className: 't' }, title), badge(by, 'unknown')));
   const busy = t.messages.some((m) => m.status === 'running');
   for (const [i, m] of t.messages.entries()) {
     const body = m.role === 'user' ? h('div', {}, h('b', {}, 'Q: '), m.text)
@@ -216,7 +217,7 @@ export function onSelect(range) {
 // start page
 async function showStart() {
   $('tabs').hidden = true;
-  for (const id of ['status', 'gh', 'style', 'export', 'again']) $(id).hidden = true;
+  for (const id of ['status', 'gh', 'style', 'export', 'again', 'ask']) $(id).hidden = true;
   $('title').textContent = '';
   document.title = 'prreview';
   const rows = await api('GET', '/api/reviews');
@@ -260,6 +261,7 @@ function renderHeader() {
   Object.assign($('status'), { hidden: false, className: `badge ${r.status}`, textContent: r.status === 'running' && r.progress ? r.progress : r.status, title: r.error ?? '' });
   $('gh').hidden = !r.source.number;
   if (r.source.number) $('gh').href = `https://github.com/${r.source.owner}/${r.source.repo}/pull/${r.source.number}`;
+  $('ask').hidden = false;
   const busy = ['running', 'queued'].includes(r.status);
   Object.assign($('again'), { hidden: false, textContent: busy ? 'Cancel analysis' : 'Analyze again', className: `small${busy ? '' : ' primary'}`, title: busy ? 'Stop the running analysis' : 'Get the newest commits and run the pipeline again. Unchanged stages come from the cache.' });
   const drafts = S.data.drafts.filter((d) => !d.exported_at).length;
@@ -303,6 +305,45 @@ async function route() {
     return;
   }
   await (views[S.tab] ?? views.overview)(app, { refresh: false });
+}
+
+// a question about a whole file or the whole PR; file: the path to offer, or null
+const SUGGEST = {
+  file: ['What does this file do in the PR?', 'What can the changes in this file break?', 'What should I check first in this file?'],
+  pr: ['What is the riskiest part of this PR?', 'Is anything missing from this PR?', 'Where else in the code base should this change be made?'],
+};
+export function askDialog({ file = null } = {}) {
+  if (!S.id) return;
+  const p = $('palette');
+  let scope = file ? 'file' : 'pr';
+  const close = () => { p.hidden = true; p.replaceChildren(); };
+  const text = h('textarea', { placeholder: 'Your question', style: 'min-height:90px', onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Escape') close(); if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); } });
+  const chips = h('div', { className: 'quick' });
+  const drawChips = () => chips.replaceChildren(...SUGGEST[scope].map((q) => h('button', { className: 'small', onclick: () => { text.value = q; text.focus(); } }, q)));
+  const radio = (value, label) => h('label', { className: 'row', style: 'gap:6px;cursor:pointer' },
+    h('input', { type: 'radio', name: 'scope', checked: scope === value, onchange: () => { scope = value; drawChips(); } }), label);
+  const send = async () => {
+    const question = text.value.trim();
+    if (!question) return toast('Write the question first.');
+    try {
+      await api('POST', `/api/reviews/${S.id}/threads`, scope === 'file' ? { file, question } : { scope: 'pr', question });
+      close();
+      toast(scope === 'file' ? 'The answer appears in the side panel of the file.' : 'The answer appears on the Overview tab.');
+      if (scope === 'pr' && S.tab !== 'overview') go('overview'); else await reload();
+    } catch (err) { toast(err.message); }
+  };
+  p.replaceChildren(h('div', { className: 'box', style: 'padding:12px' },
+    h('div', { className: 'row', style: 'margin-bottom:8px' }, h('b', { className: 'grow' }, 'Ask the AI'),
+      h('button', { className: 'small', onclick: close }, 'Close')),
+    h('div', { className: 'row', style: 'gap:16px;margin-bottom:8px' },
+      file ? radio('file', h('span', {}, 'This file: ', h('span', { className: 'mono' }, file.split('/').pop()))) : '',
+      radio('pr', 'The whole PR and the code base')),
+    chips, text,
+    h('div', { className: 'row', style: 'justify-content:flex-end;margin-top:8px' }, h('span', { className: 'muted grow', style: 'font-size:12px' }, 'Ctrl+Enter to ask'), h('button', { className: 'primary', onclick: send }, 'Ask'))));
+  p.onclick = (e) => e.target === p && close();
+  p.hidden = false;
+  drawChips();
+  text.focus();
 }
 
 // quick open (Ctrl+P): any file of the repository at the PR head
@@ -354,7 +395,7 @@ export function quickOpen() {
   input.focus();
 }
 
-export const app = { S, h, $, api, badge, short, toast, md, go, link, fileData, index, openSource, threadNode, onSelect, showPopover, reload, quickOpen };
+export const app = { S, h, $, api, badge, short, toast, md, go, link, fileData, index, openSource, threadNode, onSelect, showPopover, reload, quickOpen, askDialog };
 
 // live updates
 let pending = null;
@@ -424,6 +465,7 @@ addEventListener('mousedown', (e) => {
   const path = e.composedPath();
   if (!$('popover').hidden && !path.includes($('popover')) && !path.some((n) => n.classList?.contains('diffhost'))) $('popover').hidden = true;
 });
+$('ask').addEventListener('click', () => askDialog({ file: S.tab === 'files' ? S.args[0] ?? S.data?.files[0]?.path ?? null : null }));
 $('again').addEventListener('click', async () => {
   const busy = ['running', 'queued'].includes(S.data.review.status);
   try {

@@ -11,7 +11,8 @@ export const DEFAULTS = {
   max_parallel_agents: 3,
   backend: 'claude',              // backend of all agent stages except `codex`
   gh: { bin: 'gh' },
-  claude: { bin: 'claude', model: 'sonnet', models: { verify: 'opus' }, effort: null, timeout_min: 20 }, // models: stage -> model
+  // models: stage -> model; Opus where the work is reasoning over code, Sonnet for summaries ("ask" = questions in the UI)
+  claude: { bin: 'claude', model: 'sonnet', models: { ask: 'opus', units: 'opus', risk: 'opus', checklist: 'opus', verify: 'opus' }, effort: null, timeout_min: 20 },
   codex: { bin: 'codex', model: null, effort: null, timeout_min: 60, split_focus: false },
   stages: {},                     // stage -> {backend, model, effort, timeout_min}
   qa: { backend: 'claude', model: null, effort: null }, // questions about selected code

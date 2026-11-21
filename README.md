@@ -40,15 +40,15 @@ The full pipeline has 13 stages. The Pipeline tab shows each stage with its stat
 | 1 | collect | git, gh | commits, files, hunks, review threads, force pushes, CI failures, churn |
 | 2 | provenance | git | the PR commit of each added and deleted line |
 | 3 | files | Claude | a description and a kind for each file |
-| 4 | units | Claude | change units with intent cards: what, why, the source of the why, quotes |
+| 4 | units | Claude (Opus) | change units with intent cards: what, why, the source of the why, quotes |
 | 5 | story | Claude | the PR as a story in reading order |
 | 6 | history | Claude | how the PR was built: approaches, review rounds, dropped code, CI fixes |
-| 7 | risk | Claude | a risk score and reasons for each hunk |
+| 7 | risk | Claude (Opus) | a risk score and reasons for each hunk |
 | 8 | blast | git grep | the users of the changed symbols on two levels, and the tests |
 | 9 | scope | Claude | changes with no motivation, not in the description, or unrelated |
-| 10 | checklist | Claude | the repository checklist, item by item |
+| 10 | checklist | Claude (Opus) | the repository checklist, item by item |
 | 11 | codex | Codex | bugs with a walkthrough and a fix, and related code |
-| 12 | verify | Claude | an independent attempt to refute each bug |
+| 12 | verify | Claude (Opus) | an independent attempt to refute each bug |
 | 13 | summary | Claude | the goal, the top risks, the questions for the author |
 
 The app checks each quote of the AI against its source and drops the quotes that fail. A "stated" motivation without a valid quote of the author becomes "inferred". The app also checks the files and lines of each bug walkthrough, and runs `git apply --check` on each fix.
@@ -79,7 +79,7 @@ All data is in `~/.prreview` (set `PRREVIEW_HOME` to change it). The port is 879
 ```json
 {
   "references": { "ClickHouse/ClickHouse": "/home/ubuntu/ClickHouse" },
-  "claude": { "model": "sonnet", "models": { "verify": "opus" } },
+  "claude": { "model": "sonnet", "models": { "ask": "opus", "units": "opus", "risk": "opus", "checklist": "opus", "verify": "opus" } },
   "codex": { "effort": "xhigh", "timeout_min": 60, "split_focus": false },
   "stages": { "story": { "backend": "codex", "effort": "medium" } },
   "qa": { "backend": "claude" },
@@ -89,6 +89,7 @@ All data is in `~/.prreview` (set `PRREVIEW_HOME` to change it). The port is 879
 ```
 
 - `references`: a local checkout to borrow git objects from, so the first fetch of a large repository is fast. If the checkout is shallow, the clone has the same history boundary.
+- `claude.models`: the model of each stage, and `ask` for the questions in the UI. The defaults use Opus for the questions, `units`, `risk`, `checklist` and `verify`, and Sonnet for the summaries (`files`, `story`, `history`, `scope`, `summary`). `claude.model` is the model of the other stages. `qa.model` overrides the model of the questions.
 - `backend`: the backend of all stages except `codex`. Set `"backend": "codex"` to use only Codex.
 - `max_worktrees`: the number of PR checkouts to keep (default 3). Each one is a full checkout of the PR head.
 

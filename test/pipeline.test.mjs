@@ -24,7 +24,9 @@ test('the full pipeline runs all 13 stages', () => {
   ].map((s) => [s, 'done']));
   const codex = review.run.stages.find((s) => s.stage === 'codex');
   assert.equal(codex.backend, 'codex');
-  assert.equal(review.run.stages.find((s) => s.stage === 'verify').model, 'opus');
+  const model = Object.fromEntries(review.run.stages.map((s) => [s.stage, s.model]));
+  for (const stage of ['units', 'risk', 'checklist', 'verify']) assert.equal(model[stage], 'opus', stage);
+  for (const stage of ['files', 'story', 'history', 'summary']) assert.equal(model[stage], 'sonnet', stage);
   assert.equal(t.calls().find((c) => c.bin === 'codex').sandbox, 'read-only');
 });
 
@@ -135,7 +137,9 @@ test('a question about selected code gets an answer with checked quotes, and a f
   await t.api('POST', `/api/threads/${thread.id}`, { question: 'And then?' });
   const second = await answer(1);
   assert.equal(second.text, 'follow-up answer');
-  assert.equal(t.calls().filter((c) => c.bin === 'claude').at(-1).resume, 'stub-session');
+  const asks = t.calls().filter((c) => c.bin === 'claude' && (c.task === 'ask' || c.task === 'followup'));
+  assert.deepEqual(asks.map((c) => c.model), ['opus', 'opus']);
+  assert.equal(asks.at(-1).resume, 'stub-session');
 });
 
 test('"Ask Codex" resumes the Codex session of the finding', async () => {

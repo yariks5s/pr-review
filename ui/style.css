@@ -94,7 +94,7 @@ tr.click:hover, tr.on { background: var(--panel); }
 .commit .subject { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .commit.merge .subject { color: var(--muted); font-style: italic; }
 
-/* selection popover and modal */
+/* selection popover */
 #popover { position: fixed; z-index: 20; width: 380px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 30px rgba(0,0,0,.25); padding: 10px; }
 #popover .ranges { font-size: 12px; color: var(--muted); margin-bottom: 6px; overflow-wrap: anywhere; }
 #popover .quick { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }

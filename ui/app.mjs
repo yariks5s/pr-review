@@ -42,6 +42,11 @@ export const S = {
   ctrl: false, mouse: { x: 0, y: 0 },
 };
 
+for (const key of ['tree', 'side']) {
+  const w = localStorage.getItem(`width:${key}`);
+  if (w) document.documentElement.style.setProperty(`--${key}-w`, w);
+}
+
 export const TABS = [
   ['overview', 'Overview'], ['files', 'Files'], ['walkthrough', 'Walkthrough'], ['bugs', 'Bugs'],
   ['history', 'History'], ['rounds', 'Since my review'], ['blast', 'Blast radius'], ['pipeline', 'Pipeline'],

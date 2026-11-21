@@ -11,19 +11,23 @@ A local web app for the review of GitHub pull requests with AI help. One command
 
 ## Start
 
-```bash
-./prreview.mjs init https://github.com/owner/repo/pull/123
-```
-
-The command starts the server in the background if it is not active. It prints the URL of the review and the progress of the analysis. Open the URL in a browser. You can also paste a PR URL on the start page: `http://127.0.0.1:8791`.
+Start the server one time:
 
 ```bash
-./prreview.mjs init <PR URL> --pipeline quick           # quick, full (default) or bugs
-./prreview.mjs init <PR URL> --no-wait                  # do not wait for the analysis
-./prreview.mjs update <PR URL>                          # analyze again after a new push
-./prreview.mjs init --repo <dir> --base <ref> --head <ref>   # a local branch, no GitHub data
-./prreview.mjs serve                                    # run the server in the foreground
+./prreview.mjs serve
 ```
+
+Then open `http://127.0.0.1:8791` and start a review on the start page. The field takes a PR URL, `owner/repo#123`, or a bare number (`123`) in the default repository. The default repository is `default_repo` in the config, or the only key of `references`. "A local branch" takes a repository path, a base and a head. The pipeline page then shows the progress, and the browser shows a notification when the analysis is ready. "Analyze again" in the header of a review gets the newest commits and runs the pipeline again. Unchanged stages come from the cache.
+
+The same from a terminal:
+
+```bash
+./prreview.mjs init <PR URL> [--pipeline quick|full|bugs] [--no-wait]
+./prreview.mjs update <PR URL>
+./prreview.mjs init --repo <dir> --base <ref> --head <ref>
+```
+
+`init` starts the server in the background if it is not active.
 
 The server listens on `127.0.0.1` only. To use it from a different machine, forward the port: `ssh -L 8791:127.0.0.1:8791 <host>`.
 

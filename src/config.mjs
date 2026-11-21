@@ -6,6 +6,7 @@ export const APP = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 export const DEFAULTS = {
   references: {},                 // "owner/repo" -> local checkout to borrow git objects from
+  default_repo: null,             // "owner/repo" for a bare PR number; the only `references` key if null
   max_worktrees: 3,
   max_parallel_agents: 3,
   backend: 'claude',              // backend of all agent stages except `codex`

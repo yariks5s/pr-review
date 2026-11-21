@@ -11,6 +11,7 @@ import { exportDrafts } from './github.mjs';
 import { answeredThreads, lastReviewedHead, rangeDiff, sinceReview } from './rounds.mjs';
 import { ensureCommit, removeWorktree } from './repo.mjs';
 import { STAGES } from './stages.mjs';
+import { parseSource } from './source.mjs';
 
 // the bundle imports its node polyfills by absolute path, see vendor/README.md
 const VENDOR = new Map([
@@ -22,7 +23,6 @@ const VENDOR = new Map([
   ['/node/async_hooks.mjs', 'node_async_hooks.mjs'],
 ]);
 const UI = new Set(['app.mjs', 'views.mjs', 'diff.mjs', 'style.css']);
-const PR_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/;
 const SUMMARY = 'id, key, status, progress, error, title, base, head, updated_at';
 
 class HttpError extends Error {
@@ -32,16 +32,6 @@ const need = (value, message = 'not found') => {
   if (value == null) throw new HttpError(404, message);
   return value;
 };
-
-function parseSource(body) {
-  const m = PR_URL.exec(body.url ?? '');
-  if (m) return { key: `${m[1]}/${m[2]}#${m[3]}`, source: { owner: m[1], repo: m[2], number: +m[3] } };
-  if (typeof body.dir === 'string' && typeof body.base === 'string' && typeof body.head === 'string') {
-    const dir = resolve(body.dir);
-    return { key: `local:${dir}:${body.base}..${body.head}`, source: { dir, base: body.base, head: body.head } };
-  }
-  throw new HttpError(400, 'expected {url: <GitHub PR URL>} or {dir, base, head}');
-}
 
 const hunkView = ({ lines, ...h }) => h;
 
@@ -78,7 +68,9 @@ export async function startServer({ home, port }) {
 
     // init and update: create the review if it is new, then run the pipeline
     'POST /api/reviews': (_, body) => {
-      const { key, source } = parseSource(body);
+      const config = loadConfig(home);
+      const refs = Object.keys(config.references);
+      const { key, source } = parseSource(body, config.default_repo ?? (refs.length === 1 ? refs[0] : null));
       db.prepare("INSERT INTO review (key, source, status, updated_at) VALUES (?, ?, 'new', ?) ON CONFLICT (key) DO NOTHING").run(key, JSON.stringify(source), now());
       const { id, status } = db.prepare('SELECT id, status FROM review WHERE key = ?').get(key);
       if (!['running', 'queued'].includes(status)) pipelines.enqueue(id, { pipeline: body.pipeline ?? 'full' });

@@ -183,23 +183,33 @@ export function onSelect(range) {
 // start page
 async function showStart() {
   $('tabs').hidden = true;
-  for (const id of ['status', 'gh', 'style', 'export']) $(id).hidden = true;
+  for (const id of ['status', 'gh', 'style', 'export', 'again']) $(id).hidden = true;
   $('title').textContent = '';
   document.title = 'prreview';
   const rows = await api('GET', '/api/reviews');
-  const url = h('input', { className: 'grow', placeholder: 'https://github.com/owner/repo/pull/123' });
-  const pipeline = h('select', {}, (S.config?.pipelines ?? ['full']).map((p) => h('option', { value: p, selected: p === 'full' }, p)));
-  const error = h('div', { className: 'error' });
-  const start = async (e) => {
+  const pipelines = () => h('select', { title: 'quick: no Codex review; bugs: only the units and the Codex review' }, (S.config?.pipelines ?? ['full']).map((p) => h('option', { value: p, selected: p === 'full' }, p)));
+  const start = (form, error, body) => async (e) => {
     e.preventDefault();
+    error.textContent = '';
     if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
-    try { const { id } = await api('POST', '/api/reviews', { url: url.value.trim(), pipeline: pipeline.value }); location.hash = `#/r/${id}/pipeline`; } catch (err) { error.textContent = err.message; }
+    const button = form.querySelector('button');
+    button.disabled = true;
+    try { const { id } = await api('POST', '/api/reviews', body()); location.hash = `#/r/${id}/pipeline`; } catch (err) { error.textContent = err.message; button.disabled = false; }
   };
+  const url = h('input', { className: 'grow', placeholder: 'https://github.com/owner/repo/pull/123, owner/repo#123 or 123', autofocus: true });
+  const prPipeline = pipelines(), prError = h('div', { className: 'error' });
+  const prForm = h('form', { className: 'row' }, url, prPipeline, h('button', { className: 'primary' }, 'Start review'));
+  prForm.onsubmit = start(prForm, prError, () => ({ url: url.value, pipeline: prPipeline.value }));
+  const field = (placeholder, value = '') => h('input', { placeholder, value, style: 'min-width:120px' });
+  const dir = field('/path/to/repository'), base = field('base, for example master', 'master'), head = field('head, for example my-branch');
+  const localPipeline = pipelines(), localError = h('div', { className: 'error' });
+  const localForm = h('form', { className: 'row' }, h('span', { className: 'grow row' }, dir, base, head), localPipeline, h('button', {}, 'Start review'));
+  localForm.onsubmit = start(localForm, localError, () => ({ dir: dir.value, base: base.value, head: head.value, pipeline: localPipeline.value }));
   $('main').replaceChildren(h('div', { className: 'page' }, h('div', { className: 'inner' },
     h('h2', {}, 'Start a review'),
-    h('form', { className: 'row', onsubmit: start }, url, pipeline, h('button', { className: 'primary' }, 'Start review')),
-    error,
-    h('p', { className: 'muted' }, 'Or in a terminal: ', h('code', {}, 'prreview init <PR URL>')),
+    prForm, prError,
+    h('details', { style: 'margin-top:10px' }, h('summary', { className: 'muted' }, 'A local branch, with no GitHub data'), h('div', { style: 'margin-top:8px' }, localForm, localError)),
+    h('p', { className: 'muted' }, 'The analysis runs in the background. The pipeline page shows its progress, and the browser shows a notification when it is ready.'),
     h('h2', { style: 'margin-top:24px' }, 'Reviews'),
     rows.length ? h('table', {}, h('tr', {}, h('th', {}, 'Pull request'), h('th', {}, 'Status'), h('th', {}, 'Updated'), h('th', {})),
       rows.map((r) => h('tr', {},
@@ -217,6 +227,8 @@ function renderHeader() {
   Object.assign($('status'), { hidden: false, className: `badge ${r.status}`, textContent: r.status === 'running' && r.progress ? r.progress : r.status, title: r.error ?? '' });
   $('gh').hidden = !r.source.number;
   if (r.source.number) $('gh').href = `https://github.com/${r.source.owner}/${r.source.repo}/pull/${r.source.number}`;
+  const busy = ['running', 'queued'].includes(r.status);
+  Object.assign($('again'), { hidden: false, textContent: busy ? 'Cancel analysis' : 'Analyze again', className: `small${busy ? '' : ' primary'}`, title: busy ? 'Stop the running analysis' : 'Get the newest commits and run the pipeline again. Unchanged stages come from the cache.' });
   const drafts = S.data.drafts.filter((d) => !d.exported_at).length;
   Object.assign($('export'), { hidden: !(drafts && r.source.number), textContent: `Export ${drafts} drafts`, title: 'Make a pending GitHub review from the drafts' });
   $('style').hidden = false;
@@ -327,6 +339,14 @@ addEventListener('mousedown', (e) => {
   S.ctrl = e.ctrlKey || e.metaKey;
   const path = e.composedPath();
   if (!$('popover').hidden && !path.includes($('popover')) && !path.some((n) => n.classList?.contains('diffhost'))) $('popover').hidden = true;
+});
+$('again').addEventListener('click', async () => {
+  const busy = ['running', 'queued'].includes(S.data.review.status);
+  try {
+    if (busy) await api('POST', `/api/reviews/${S.id}/cancel`, {});
+    else await api('POST', `/api/reviews/${S.id}/run`, { pipeline: S.data.run?.pipeline.split(':')[0] ?? 'full' });
+    if (!busy) location.hash = link('pipeline');
+  } catch (err) { toast(err.message); }
 });
 $('export').addEventListener('click', async () => {
   const n = S.data.drafts.filter((d) => !d.exported_at).length;

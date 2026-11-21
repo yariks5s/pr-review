@@ -153,6 +153,50 @@ test('a question comes with a context pack, so the agent needs no tools for the 
   assert.ok(ask.prompt.indexOf('## Changed files') < ask.prompt.indexOf('## Selection'), 'the overview that all questions share comes first');
 });
 
+const selection = [{ path: 'a.txt', side: 'additions', start: 3, end: 3 }];
+
+test('a quick question gets an instant answer from the analysis, with no AI call', async () => {
+  const before = t.calls().length;
+  const { body: th } = await t.api('POST', `/api/reviews/${id}/threads`, { ranges: selection, question: 'Why did the author make this change?' });
+  const a = th.messages.find((m) => m.role === 'assistant');
+  assert.equal(a.status, 'done');
+  assert.equal(a.source, 'analysis');
+  assert.match(a.text, /^Motivation: stated/);
+  assert.match(a.text, /U1/);
+  assert.match(a.text, new RegExp(fx.sha.c1.slice(0, 10)));
+  assert.ok(a.checks.length > 0 && a.checks.every((c) => c.ok));
+  assert.equal(t.calls().length, before);
+
+  // "Ask the AI" starts a session with the context pack and the instant answer
+  await t.api('POST', `/api/threads/${th.id}`, { question: 'Why did the author make this change?' });
+  const deeper = await t.until(async () => {
+    const x = (await t.get(`/api/reviews/${id}`)).threads.find((y) => y.id === th.id).messages.filter((m) => m.role === 'assistant')[1];
+    return x?.status === 'done' && x;
+  });
+  assert.equal(deeper.source, 'agent');
+  const call = t.calls().at(-1);
+  assert.equal(call.task, 'ask');
+  assert.equal(call.resume, null);
+  assert.ok(call.sections.includes('Earlier in this thread'), call.sections.join(' | '));
+});
+
+test('the other quick questions are instant too', async () => {
+  const before = t.calls().length;
+  const answer = async (question) => (await t.api('POST', `/api/reviews/${id}/threads`, { ranges: selection, question })).body.messages.find((m) => m.role === 'assistant');
+  const brk = await answer('What can this break?');
+  assert.match(brk.text, /risk 100\/100/);
+  assert.match(brk.text, /F1.*a real bug/);
+  const callers = await answer('Who calls this?');
+  assert.match(callers.text, /no users/i);
+  const tested = await answer('Is this tested?');
+  assert.match(tested.text, /no test/i);
+  const explain = await answer('Explain this code.');
+  assert.match(explain.text, /stub summary of a\.txt/);
+  assert.match(explain.text, /changes a\.txt/);
+  for (const a of [brk, callers, tested, explain]) assert.equal(a.source, 'analysis');
+  assert.equal(t.calls().length, before);
+});
+
 test('"Ask Codex" resumes the Codex session of the finding', async () => {
   const { body: thread } = await t.api('POST', `/api/reviews/${id}/threads`, { finding: 'F1', question: 'Is it real?' });
   const m = await t.until(async () => {

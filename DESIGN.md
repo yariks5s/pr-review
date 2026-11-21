@@ -72,6 +72,18 @@ A question about selected code goes to the agent with the facts that most questi
 
 On PR #132815 with Codex at `medium` effort, the question "What can this break?" on `filterPushDown.cpp:1510-1514` took 23 s and 3 tool calls before the pack, and 10 s and no tool calls with it. A question about motivation on `RollupStep.h:27-29` took 7 s and no tool calls.
 
+## Instant answers to the quick questions
+
+The five quick questions get an answer from the stage outputs and git, with no AI call (`Questions.instant` in `src/qa.mjs`):
+
+- why: the intent cards with their checked quotes, the PR commits of the lines, and `git blame` for the lines that the PR did not write;
+- what can break: the risk of the hunks, the bugs in the lines and in the file, the uses that the PR does not change, and the scope flags;
+- who calls: the users from the blast radius; for a function that the selection defines or encloses and that the blast radius does not have, one `git grep` at the head;
+- is it tested: the tests that use the symbols, the test files of the PR, the test units of the same story step, and the failed CI checks of the head;
+- explain: the file description, the enclosing function, the intent cards, the story step and the callees.
+
+On PR #132815 the answers take 20-130 ms, and about 3 s when a `git grep` over the repository is necessary. "Ask the AI for more" starts an AI session with the context pack and the instant answer. Both the instant answer and the context pack come from one function, `Questions.facts`.
+
 ## UI speed
 
 - Syntax highlighting runs in a pool of web workers (`vendor/README.md`). The page shows the plain text at once, and the colors arrive later.

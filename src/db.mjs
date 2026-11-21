@@ -101,9 +101,12 @@ export function openDb(path) {
       text TEXT NOT NULL,
       status TEXT NOT NULL,       -- running | done | failed
       checks TEXT,                -- JSON: quote checks
+      source TEXT NOT NULL DEFAULT 'agent', -- user | agent | analysis (an instant answer with no AI call)
       created_at TEXT NOT NULL
     );
   `);
+  // columns added after version 2, without a loss of data
+  if (!db.prepare('PRAGMA table_info(message)').all().some((c) => c.name === 'source')) db.exec("ALTER TABLE message ADD COLUMN source TEXT NOT NULL DEFAULT 'agent'");
   return db;
 }
 

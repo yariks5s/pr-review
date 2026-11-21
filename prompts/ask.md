@@ -2,6 +2,8 @@
 
 {{selection}}
 
+{{history}}
+
 ## Question
 
 {{question}}

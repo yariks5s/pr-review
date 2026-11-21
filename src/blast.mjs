@@ -18,7 +18,7 @@ export const isTest = (path) => TEST.test(path);
 
 const lastName = (qualified) => qualified.split('::').pop().replace(/^~/, '');
 
-function functionName(header) {
+export function functionName(header) {
   const m = /([A-Za-z_][\w:~]*)\s*\(/.exec(header) ?? /(?:class|struct|def|function|func)\s+([A-Za-z_]\w*)/.exec(header);
   return m ? lastName(m[1]) : null;
 }
@@ -65,16 +65,18 @@ function parseGrep(out, rev) {
   return hits;
 }
 
+// the lines that use `name` at `head`, with their enclosing function; none if the name has more than maxHits matches
+export async function findUsers(git, head, name, maxHits = 300) {
+  // one pass over the objects; a count first would read them twice
+  const hits = parseGrep(await git('grep', '-n', '-p', '-w', '-I', '-F', '-e', name, head, '--').catch(() => ''), head);
+  return hits.length > maxHits ? { total: hits.length, hits: [] } : { total: hits.length, hits };
+}
+
 export async function blastRadius(git, head, files, { maxSymbols = 30, maxHits = 300 } = {}) {
   const changed = new Map();
   for (const f of files) for (const h of f.hunks) for (const l of h.added) changed.set(`${f.path}:${l}`, true);
   const inHunk = (file, line) => files.some((f) => f.path === file && f.hunks.some((h) => line >= h.newStart && line < h.newStart + h.newLines));
-  const grep = async (name) => {
-    const count = await git('grep', '-c', '-w', '-I', '-F', '-e', name, head, '--').catch(() => '');
-    const total = count.split('\n').reduce((n, l) => n + (+l.split(':').pop() || 0), 0);
-    if (total === 0 || total > maxHits) return { total, hits: [] };
-    return { total, hits: parseGrep(await git('grep', '-n', '-p', '-w', '-I', '-F', '-e', name, head, '--'), head) };
-  };
+  const grep = (name) => findUsers(git, head, name, maxHits);
 
   const symbols = changedSymbols(files).slice(0, maxSymbols);
   const result = await pool(symbols, 4, async (s) => {

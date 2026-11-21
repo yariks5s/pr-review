@@ -6,7 +6,7 @@ import { json, now, openDb } from './db.mjs';
 import { APP, loadConfig, loadPipelines } from './config.mjs';
 import { gitIn, run } from './git.mjs';
 import { latestOutputs, loadReview, Pipelines } from './pipeline.mjs';
-import { Questions } from './qa.mjs';
+import { QUICK, Questions } from './qa.mjs';
 import { exportDrafts } from './github.mjs';
 import { answeredThreads, lastReviewedHead, rangeDiff, sinceReview } from './rounds.mjs';
 import { ensureCommit, removeWorktree } from './repo.mjs';
@@ -69,7 +69,7 @@ export async function startServer({ home, port }) {
   const routes = {
     'GET /api/config': () => {
       const config = loadConfig(home);
-      return { pipelines: Object.keys(loadPipelines(config)), stages: Object.entries(STAGES).map(([name, s]) => ({ name, n: s.n, agent: s.agent })) };
+      return { pipelines: Object.keys(loadPipelines(config)), stages: Object.entries(STAGES).map(([name, s]) => ({ name, n: s.n, agent: s.agent })), quick: Object.values(QUICK) };
     },
     'GET /api/reviews': () => db.prepare(`SELECT ${SUMMARY} FROM review ORDER BY updated_at DESC, id DESC`).all(),
 
@@ -231,13 +231,13 @@ export async function startServer({ home, port }) {
       return exportDrafts(db, loadConfig(home), review, files);
     },
 
-    'POST /api/reviews/:id/threads': ({ id }, body) => {
+    'POST /api/reviews/:id/threads': async ({ id }, body) => {
       reviewOr404(id);
       const question = String(body.question ?? '').trim();
       if (!question) throw new HttpError(400, 'expected a question');
       const ranges = Array.isArray(body.ranges) ? body.ranges.filter((r) => typeof r.path === 'string' && ['additions', 'deletions'].includes(r.side) && r.start >= 1 && r.end >= r.start) : [];
       if (!ranges.length && !body.finding) throw new HttpError(400, 'expected {ranges} or {finding}');
-      const tid = questions.start(id, body.finding ? { finding: String(body.finding) } : { ranges }, question);
+      const tid = await questions.start(id, body.finding ? { finding: String(body.finding) } : { ranges }, question);
       return questions.thread(tid);
     },
     'POST /api/threads/:id': ({ id }, body) => {

@@ -148,13 +148,20 @@ export async function openSource(path, line = 1, rev = 'head', range = null) {
 // a thread of questions and answers; `compact` for notes inside the diff
 export function threadNode(t, { compact = false } = {}) {
   const box = h('div', { className: compact ? '' : 'card' });
-  if (!compact) box.append(h('div', { className: 'head' }, h('span', { className: 't' }, t.kind === 'finding' ? `Codex · ${t.anchor.finding}` : t.anchor.ranges.map((r) => `${r.path}:${r.start}-${r.end}`).join(', ')), badge(t.backend, 'unknown')));
-  for (const m of t.messages) {
+  const by = t.messages.some((m) => m.source === 'agent') ? t.backend : 'analysis';
+  if (!compact) box.append(h('div', { className: 'head' }, h('span', { className: 't' }, t.kind === 'finding' ? `Codex · ${t.anchor.finding}` : t.anchor.ranges.map((r) => `${r.path}:${r.start}-${r.end}`).join(', ')), badge(by, 'unknown')));
+  const busy = t.messages.some((m) => m.status === 'running');
+  for (const [i, m] of t.messages.entries()) {
     const body = m.role === 'user' ? h('div', {}, h('b', {}, 'Q: '), m.text)
       : m.status === 'running' ? h('div', { id: `msg-${m.id}`, className: 'muted' }, m.text || 'Thinking…')
       : m.status === 'failed' ? h('div', { className: 'error' }, m.text)
       : md(m.text, m.checks ?? []);
-    box.append(h('div', { className: `msg ${m.role}` }, body));
+    // an instant answer from the analysis can go to the AI for a deeper one
+    const question = t.messages[i - 1]?.text;
+    const deeper = m.source === 'analysis' && !busy && i === t.messages.length - 1 && h('div', { className: 'row', style: 'margin-top:4px' },
+      badge('from the analysis', 'done'),
+      h('button', { className: 'small', onclick: async () => { try { await api('POST', `/api/threads/${t.id}`, { question }); await reload(); } catch (err) { toast(err.message); } } }, 'Ask the AI for more'));
+    box.append(h('div', { className: `msg ${m.role}` }, body, deeper || ''));
   }
   const input = h('input', { className: 'grow', placeholder: 'Ask a follow-up question', onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Enter') send(); } });
   const send = async () => {
@@ -167,16 +174,16 @@ export function threadNode(t, { compact = false } = {}) {
 }
 
 // the popover over a selection of lines: questions and a draft comment
-export const QUICK = ['Why did the author make this change?', 'What can this break?', 'Who calls this?', 'Is this tested?', 'Explain this code.'];
+const quick = () => S.config?.quick ?? [];
 export function showPopover() {
   const p = $('popover');
   if (!S.selection.length) return void (p.hidden = true);
   const ask = async (question) => {
     if (!question.trim()) return;
     try {
-      await api('POST', `/api/reviews/${S.id}/threads`, { ranges: S.selection, question });
+      const thread = await api('POST', `/api/reviews/${S.id}/threads`, { ranges: S.selection, question });
       p.hidden = true;
-      toast('The answer appears next to the code.');
+      toast(thread.messages.some((m) => m.source === 'analysis') ? 'Answered from the analysis, next to the code.' : 'The answer appears next to the code.');
       await reload();
     } catch (err) { toast(err.message); }
   };
@@ -185,7 +192,7 @@ export function showPopover() {
   p.replaceChildren(
     h('div', { className: 'ranges' }, S.selection.map((r) => `${r.path}:${r.start}${r.end > r.start ? `-${r.end}` : ''}${r.side === 'deletions' ? ' (old)' : ''}`).join(', '),
       h('div', {}, 'Ctrl or Cmd adds a range, also in another file.')),
-    h('div', { className: 'quick' }, QUICK.map((q) => h('button', { className: 'small', onclick: () => ask(q) }, q))),
+    h('div', { className: 'quick', title: 'These answers come from the analysis at once. Then "Ask the AI for more" gives a deeper answer.' }, quick().map((q) => h('button', { className: 'small', onclick: () => ask(q) }, `⚡ ${q}`))),
     text,
     h('div', { className: 'row', style: 'margin-top:6px;justify-content:flex-end' },
       h('button', { onclick: () => { S.selection = []; p.hidden = true; } }, 'Cancel'),

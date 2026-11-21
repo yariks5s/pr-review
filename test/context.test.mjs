@@ -31,3 +31,8 @@ test('a call with template arguments finds its callee', async () => {
   assert.deepEqual(calledNames('if (auto n = copyBelow<RollupStep>(a, b)) return helper(c) + vec.size();'), ['copyBelow', 'helper', 'size']);
   assert.deepEqual(findDefinitions(src, 'copyBelow'), [16]);
 });
+
+test('a definition with its body on the same line is a defined name, a call is not', async () => {
+  const { definedNames } = await import('../src/qa.mjs');
+  assert.deepEqual(definedNames('    [[nodiscard]] NameSet & getCopied() { return copied; }\n    if (x) {\n    foo(a);\n    void run() const override {'), ['getCopied', 'run']);
+});

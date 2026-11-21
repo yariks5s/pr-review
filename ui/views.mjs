@@ -229,7 +229,7 @@ function fileNotes(app, path, file) {
 function renderNote(app, n) {
   const { h, md, api, threadNode, toast } = app;
   if (!n) return h('div');
-  if (n.kind === 'thread') return h('div', { className: 'pr-note' }, h('div', { className: 'h' }, `Question · ${n.t.backend}`), threadNode(n.t, { compact: true }));
+  if (n.kind === 'thread') return h('div', { className: 'pr-note' }, h('div', { className: 'h' }, `Question · ${n.t.messages.some((m) => m.source === 'agent') ? n.t.backend : 'answered from the analysis'}`), threadNode(n.t, { compact: true }));
   if (n.kind === 'github') {
     return h('div', { className: 'pr-note' }, h('div', { className: 'h' }, 'GitHub thread', n.t.resolved ? ' · resolved' : ''),
       n.t.comments.map((c) => h('div', { style: 'margin:3px 0' }, h('b', {}, c.author ?? 'someone'), ': ', md(c.body.slice(0, 1200)), h('a', { href: c.url, target: '_blank', rel: 'noopener', style: 'font-size:12px' }, 'open'))));

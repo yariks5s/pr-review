@@ -8,8 +8,9 @@ const arg = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null
 const prompt = readFileSync(0, 'utf8');
 const bundle = arg('--add-dir');
 const read = (name) => JSON.parse(readFileSync(join(bundle, name), 'utf8'));
-const task = /^Task: (.*)$/m.exec(prompt)?.[1] ?? (prompt.includes('The reviewer selected code') ? 'ask' : 'followup');
-if (process.env.STUB_LOG) appendFileSync(process.env.STUB_LOG, JSON.stringify({ bin: 'claude', task, model: arg('--model'), resume: arg('--resume'), tools: arg('--tools') }) + '\n');
+const task = /^Task: (.*)$/m.exec(prompt)?.[1] ?? (prompt.includes('\n## Question\n') ? 'ask' : 'followup');
+const sections = [...prompt.matchAll(/^#{2,3} (.+)$/gm)].map((m) => m[1]);
+if (process.env.STUB_LOG) appendFileSync(process.env.STUB_LOG, JSON.stringify({ bin: 'claude', task, model: arg('--model'), resume: arg('--resume'), tools: arg('--tools'), sections, prompt: task === 'ask' ? prompt : undefined }) + '\n');
 
 const commits = read('commits.json');
 const listIds = (header) => prompt.split(header)[1].split('\n\n')[0].trim().split('\n').map((l) => l.split(/\s+/)[0]);

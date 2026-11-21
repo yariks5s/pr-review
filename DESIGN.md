@@ -63,6 +63,15 @@ The build prompt (`PROMPT.md`) is the specification. This file records the decis
 - Users: `git grep -w -p` at the PR head, on two levels. A name with more than 300 matches is "too common".
 - ponytail: text search, not a call graph. Upgrade to an LSP or tree-sitter when grep gives too much noise.
 
+## Context pack for questions (`src/qa.mjs`)
+
+A question about selected code goes to the agent with the facts that most questions need, so that the agent seldom needs a tool call:
+
+- An overview that all questions of a review share: the PR and its description, the goal from the summary, the changed files with their descriptions, the change units, and the bugs with their summaries, triggers, locations and verdicts. It comes first in the prompt, so the prompt cache can reuse it from one question to the next.
+- For each selected range: the code of the whole function around it (from the definition line to the closing line, at most about 240 lines), the functions that the selection calls (when the PR or the same file defines them), the diff of the hunks, the intent cards, the risk, the authors of the lines (the PR commits, and `git blame` for the lines that the PR did not write), the review threads, the bugs that touch the lines, the users of the symbols and the related code from Codex.
+
+On PR #132815 with Codex at `medium` effort, the question "What can this break?" on `filterPushDown.cpp:1510-1514` took 23 s and 3 tool calls before the pack, and 10 s and no tool calls with it. A question about motivation on `RollupStep.h:27-29` took 7 s and no tool calls.
+
 ## UI speed
 
 - Syntax highlighting runs in a pool of web workers (`vendor/README.md`). The page shows the plain text at once, and the colors arrive later.

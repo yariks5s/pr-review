@@ -142,6 +142,17 @@ test('a question about selected code gets an answer with checked quotes, and a f
   assert.equal(asks.at(-1).resume, 'stub-session');
 });
 
+test('a question comes with a context pack, so the agent needs no tools for the usual facts', () => {
+  const ask = t.calls().find((c) => c.bin === 'claude' && c.task === 'ask');
+  for (const s of ['PR', 'Changed files', 'Change units', 'Bugs found by the Codex review', 'Code around the selection', 'Diff of the hunks here', 'Intent cards', 'Risk', 'Who wrote these lines', 'Bugs that touch these lines', 'Question']) {
+    assert.ok(ask.sections.some((x) => x.startsWith(s)), `section ${s}: ${ask.sections.join(' | ')}`);
+  }
+  assert.match(ask.prompt, /^> {5}3 \| a3-pr$/m);
+  assert.match(ask.prompt, /^@@ -1,9 \+1,7 @@/m);
+  assert.match(ask.prompt, /a real bug/);
+  assert.ok(ask.prompt.indexOf('## Changed files') < ask.prompt.indexOf('## Selection'), 'the overview that all questions share comes first');
+});
+
 test('"Ask Codex" resumes the Codex session of the finding', async () => {
   const { body: thread } = await t.api('POST', `/api/reviews/${id}/threads`, { finding: 'F1', question: 'Is it real?' });
   const m = await t.until(async () => {

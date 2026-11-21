@@ -12,6 +12,7 @@ import { answeredThreads, lastReviewedHead, rangeDiff, sinceReview } from './rou
 import { ensureCommit, removeWorktree } from './repo.mjs';
 import { STAGES } from './stages.mjs';
 import { matchPaths, parseSource } from './source.mjs';
+import { blameCommits } from './blame.mjs';
 
 // the bundle imports its node polyfills by absolute path, see vendor/README.md
 const VENDOR = new Map([
@@ -136,19 +137,7 @@ export async function startServer({ home, port }) {
       const f = need(files.find((x) => x.path === query.get('path')), 'no such file');
       const [start, end] = [+query.get('start'), +query.get('end')];
       if (!(start >= 1 && end >= start)) throw new HttpError(400, 'bad line range');
-      const out = await gitIn(review.repo_dir)('blame', '--porcelain', '-L', `${start},${end}`, review.base, '--', f.oldPath ?? f.path);
-      const commits = new Map();
-      let cur = null;
-      for (const line of out.split('\n')) {
-        const m = /^([0-9a-f]{40}) \d+ \d+/.exec(line);
-        if (m) {
-          if (!commits.has(m[1])) commits.set(m[1], { sha: m[1], summary: '', lines: 0, boundary: false });
-          cur = commits.get(m[1]);
-          cur.lines++;
-        } else if (cur && line.startsWith('summary ')) cur.summary = line.slice(8);
-        else if (cur && line === 'boundary') cur.boundary = true;
-      }
-      const list = [...commits.values()];
+      const list = await blameCommits(gitIn(review.repo_dir), review.base, f.oldPath ?? f.path, start, end);
       if (review.source.number) {
         const { owner, repo } = review.source;
         const gh = loadConfig(home).gh.bin;

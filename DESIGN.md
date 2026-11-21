@@ -63,6 +63,12 @@ The build prompt (`PROMPT.md`) is the specification. This file records the decis
 - Users: `git grep -w -p` at the PR head, on two levels. A name with more than 300 matches is "too common".
 - ponytail: text search, not a call graph. Upgrade to an LSP or tree-sitter when grep gives too much noise.
 
+## UI speed
+
+- Syntax highlighting runs in a pool of web workers (`vendor/README.md`). The page shows the plain text at once, and the colors arrive later.
+- Each text gets a cache key from its name and a hash of its content. So a second view of the same file uses the cached highlighting and opens in about 30 ms.
+- A link to a line outside the hunks opens the whole file (`expandUnchanged`), because the collapsed context does not render that line.
+
 ## Safety
 
 - The server listens on `127.0.0.1` only and rejects a request with a different `Host` or `Origin` header.

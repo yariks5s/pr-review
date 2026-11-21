@@ -31,3 +31,11 @@ export function parseSource(body, defaultRepo = null) {
   }
   throw new SourceError('expected a GitHub PR URL, owner/repo#123, a PR number, or {dir, base, head}');
 }
+
+// the repository paths that a short path from an AI answer can mean: an exact match, else a suffix match
+export function matchPaths(tree, query) {
+  const q = query.trim().replace(/^(\.\/)+/, '').replace(/^\/+/, '');
+  if (!q) return [];
+  if (tree.includes(q)) return [q];
+  return tree.filter((p) => p.endsWith(`/${q}`));
+}

@@ -46,7 +46,7 @@ function evidenceNode(app, e) {
   const { h } = app;
   const ref = e.type === 'commit' ? `commit ${e.ref.slice(0, 10)}` : e.type === 'code' ? e.ref : e.type === 'pr_body' ? 'PR description' : e.ref;
   const target = /^https:\/\//.test(e.ref) ? h('a', { href: e.ref, target: '_blank', rel: 'noopener' }, ref)
-    : e.type === 'code' ? h('a', { onclick: () => { const [p, l] = e.ref.split(':'); app.openSource(p, +l); } }, ref) : ref;
+    : e.type === 'code' ? h('a', { onclick: () => { const m = /^(.+?):(\d+)(?:-(\d+))?$/.exec(e.ref); if (m) app.openSource(m[1], +m[2], 'head', [+m[2], +(m[3] ?? m[2])]); } }, ref) : ref;
   return h('div', {}, h('div', { className: 'muted', style: 'font-size:12px' }, e.type, ' · ', target), h('div', { className: `quote${e.reason ? ' bad' : ''}`, title: e.reason ?? '' }, e.quote));
 }
 
@@ -339,13 +339,16 @@ export async function files(app, { refresh }) {
   const { S, h, index } = app;
   const ix = index();
   let [path, target] = S.args;
+  const lines = /^L(\d+)(?:-(\d+))?$/.exec(target ?? '');
+  const range = lines && [+lines[1], +(lines[2] ?? lines[1])];
+  // a link from an answer or the blast radius can point at a file that the PR does not change
+  if (path && range && !S.data.files.some((f) => f.path === path)) return outsideFile(app, path, range);
   if (!path || !S.data.files.some((f) => f.path === path)) path = S.data.files[0]?.path;
   if (!path) return layout(app, h('div', { className: 'empty' }, 'The PR has no changed files.'));
   const hunkFromTarget = target && ix.hunks.has(target) ? target : null;
-  const lineFromTarget = /^L(\d+)$/.exec(target ?? '')?.[1];
 
   // a refresh keeps the diff and replaces the tree and the side panel
-  if (refresh && ON.view && ON.path === path && ON.style === S.style && S.data.review.head === ON.head) {
+  if (refresh && ON.view && ON.path === path && ON.style === S.style && S.data.review.head === ON.head && ON.target === target) {
     const file = await app.fileData(path);
     app.$('tree').replaceWith(treeNode(app, path));
     app.$('side').replaceWith(sidePanel(app, path, ON.hunk, file));
@@ -361,10 +364,10 @@ export async function files(app, { refresh }) {
     h('div', { className: 'filebar' }, h('span', { className: `st ${f.status}` }, f.status), h('b', { className: 'mono ellipsis' }, f.oldPath ? `${f.oldPath} → ${f.path}` : f.path),
       desc ? h('span', { className: 'muted ellipsis grow', title: desc.summary }, desc.summary) : h('span', { className: 'grow' }),
       h('button', { className: 'small', onclick: async () => { for (const hk of f.hunks) await app.api('POST', `/api/reviews/${S.id}/viewed`, { hash: hk.hash, viewed: true }); await app.reload(); } }, 'Mark file viewed'),
-      f.status !== 'D' ? h('button', { className: 'small', onclick: () => app.openSource(path, 1) }, 'Full file') : ''),
+      f.status !== 'D' ? h('button', { className: 'small', title: 'Show the unchanged lines too', onclick: () => { S.wholeFile = !S.wholeFile; files(app, { refresh: false }); } }, S.wholeFile ? 'Changes only' : 'Whole file') : ''),
     h('div', { className: 'diffwrap' }, host, bar));
   layout(app, treeNode(app, path), gutter(app, 'tree'), center, gutter(app, 'side'), h('aside', { id: 'side' }, h('div', { className: 'empty' }, 'Loading…')));
-  Object.assign(ON, { path, style: S.style, head: S.data.review.head, hunk: hunkFromTarget });
+  Object.assign(ON, { path, style: S.style, head: S.data.review.head, hunk: hunkFromTarget, target });
   if (f.binary) return host.replaceChildren(h('div', { className: 'empty' }, 'Binary file.'));
 
   const file = await app.fileData(path);
@@ -374,15 +377,19 @@ export async function files(app, { refresh }) {
   const hunkAt = (side, line) => f.hunks.find((hk) => { const [s, e] = lineRange(hk, side); return line >= s && line <= e; });
   const viewedRanges = f.hunks.filter((hk) => ix.viewed.has(hk.hash)).flatMap((hk) => [{ side: 'additions', start: lineRange(hk, 'additions')[0], end: lineRange(hk, 'additions')[1], css: 'opacity:.55' }, { side: 'deletions', start: lineRange(hk, 'deletions')[0], end: lineRange(hk, 'deletions')[1], css: 'opacity:.55' }]);
   const stripeRanges = ['additions', 'deletions'].flatMap((s) => file.provenance[s].map(([a, b, sha]) => ({ side: s, start: a, end: b, css: `box-shadow: inset 3px 0 0 ${commitColor(ix.commitIndex.get(sha) ?? 0)}` })));
-  const selected = S.selection.filter((r) => r.path === path).map((r) => ({ ...r, css: 'background: light-dark(#fff3c4, #3a3010) !important' }));
-  const css = rangeCss([...stripeRanges, ...viewedRanges, ...selected], 'diff', S.style);
+  const mark = 'background: light-dark(#fff3c4, #3a3010) !important';
+  const selected = S.selection.filter((r) => r.path === path).map((r) => ({ ...r, css: mark }));
+  const linked = range ? [{ side: 'additions', start: range[0], end: range[1], css: mark }] : [];
+  // a linked line outside the hunks is hidden in the collapsed context, so the whole file is shown
+  const outsideHunks = range && !f.hunks.some((hk) => range[0] <= hk.newStart + hk.newLines + 3 && range[1] >= hk.newStart - 3);
+  const css = rangeCss([...stripeRanges, ...viewedRanges, ...selected, ...linked], 'diff', S.style);
   const tip = app.$('tip');
   const selectHunk = (id) => {
     ON.hunk = id;
     app.$('side').replaceWith(sidePanel(app, path, id, file));
   };
   ON.view = mountView(host, { kind: 'diff', name: f.path, oldName: f.oldPath ?? f.path, old: file.old, new: file.new }, {
-    style: S.style, css, notes: fileNotes(app, path, file), renderNote: (n) => renderNote(app, n),
+    style: S.style, css, expand: S.wholeFile || outsideHunks, notes: fileNotes(app, path, file), renderNote: (n) => renderNote(app, n),
     onLineEnter: (l) => {
       const sha = prov[l.side].get(l.line);
       const c = sha && S.data.commits[ix.commitIndex.get(sha)];
@@ -422,9 +429,34 @@ export async function files(app, { refresh }) {
       app.api('POST', `/api/reviews/${S.id}/viewed`, { hash: hk.hash, viewed: !ix.viewed.has(hk.hash) }).then(() => app.reload());
     }
   };
-  selectHunk(hunkFromTarget);
-  const goal = hunkFromTarget ? ix.hunks.get(hunkFromTarget).newStart + 2 : lineFromTarget ? +lineFromTarget : null;
-  if (goal) setTimeout(() => ON.view?.scrollTo(goal), 120);
+  selectHunk(hunkFromTarget ?? (range && hunkAt('additions', range[0])?.id) ?? null);
+  const goal = hunkFromTarget ? ix.hunks.get(hunkFromTarget).newStart + 2 : range ? range[0] : null;
+  if (goal) setTimeout(() => ON.view?.scrollTo(goal), 150);
+}
+
+// a file that the PR does not change, at the PR head, in the Files tab
+async function outsideFile(app, path, range) {
+  const { S, h, api, badge } = app;
+  const host = h('div', { className: 'diffhost' });
+  const center = h('section', { id: 'center' },
+    h('div', { className: 'filebar' }, h('b', { className: 'mono ellipsis' }, path), badge('not changed in this PR', 'unknown'), h('span', { className: 'grow' }),
+      h('span', { className: 'muted' }, `PR head ${app.short(S.data.review.head)}`)),
+    h('div', { className: 'diffwrap' }, host));
+  const side = h('aside', { id: 'side' }, h('h3', {}, 'File'), h('p', { className: 'muted' }, 'The PR does not change this file. The view shows it at the PR head.'),
+    h('p', {}, h('a', { href: app.link('files') }, 'Back to the changed files')));
+  layout(app, treeNode(app, null), gutter(app, 'tree'), center, gutter(app, 'side'), side);
+  Object.assign(ON, { path, target: `L${range[0]}` });
+  try {
+    const { content } = await api('GET', `/api/reviews/${S.id}/source?path=${encodeURIComponent(path)}`);
+    if (ON.path !== path) return;
+    ON.view = mountView(host, { kind: 'file', name: path, contents: content }, {
+      css: rangeCss([{ side: 'additions', start: range[0], end: range[1], css: 'background: light-dark(#fff3c4, #3a3010) !important' }], 'file'),
+      onSelect: app.onSelect,
+    });
+    setTimeout(() => ON.view?.scrollTo(range[0]), 150);
+  } catch (err) {
+    host.replaceChildren(h('div', { className: 'empty error' }, err.message));
+  }
 }
 
 // ---------- walkthrough ----------

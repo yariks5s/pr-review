@@ -1,9 +1,33 @@
 // one CodeView with one item: a diff or a whole file
 import { CodeView, parseDiffFromFile } from '/vendor/pierre-diffs.mjs';
+import { getOrCreateWorkerPoolSingleton } from '/vendor/pierre-diffs-worker.mjs';
+
+const THEME = { dark: 'pierre-dark', light: 'pierre-light' };
+// syntax highlighting runs in web workers, so a large file does not block the page
+const workers = getOrCreateWorkerPoolSingleton({
+  poolOptions: { workerFactory: () => new Worker('/vendor/pierre-worker.js', { type: 'module' }), poolSize: Math.min(4, navigator.hardwareConcurrency || 2) },
+  highlighterOptions: { theme: THEME },
+});
 
 export const commitColor = (i) => `hsl(${(i * 137.5) % 360} 62% 50%)`;
 export const riskColor = (score) => (score == null ? 'transparent' : `hsl(${Math.round(120 - 1.2 * Math.max(0, Math.min(100, score)))} 75% 45%)`);
 
+
+// cyrb53: a fast 53-bit string hash
+function hash53(str) {
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
+// the worker pool caches the highlighted result by this key, so a second view of the same text is fast
+const contents = (name, text) => ({ name, contents: text, cacheKey: `${name}:${text.length}:${hash53(text)}` });
 
 // a CSS selector for line `n` on `side` ("additions" = new file, "deletions" = old file)
 export function lineSelector(side, n, kind, style) {
@@ -41,12 +65,13 @@ export function mountView(host, item, opts) {
     line: line.lineNumber, type: line.lineType ?? 'context', element: line.lineElement,
   });
   const viewer = new CodeView({
-    theme: { dark: 'pierre-dark', light: 'pierre-light' },
+    theme: THEME,
     stickyHeaders: true,
     diffStyle: style,
     layout: { paddingTop: 6, paddingBottom: 200, gap: 10 },
     lineHoverHighlight: 'both',
     enableLineSelection: true,
+    expandUnchanged: !!opts.expand,
     // the split columns follow --pr-split, which the splitter sets on the host
     unsafeCSS: `[data-diff-type="split"][data-overflow="scroll"] { grid-template-columns: minmax(0, var(--pr-split, 50%)) minmax(0, 1fr) !important; }\n${opts.css ?? ''}`,
     onLineEnter: (line) => opts.onLineEnter?.(lineInfo(line)),
@@ -58,11 +83,11 @@ export function mountView(host, item, opts) {
       opts.onSelect?.({ path: id, side, start: Math.min(range.start, range.end ?? range.start), end: Math.max(range.start, range.end ?? range.start) });
     },
     renderAnnotation: (a) => opts.renderNote?.(notes.find((n) => n.key === a.metadata.key)) ?? document.createElement('div'),
-  });
+  }, workers);
   const annotations = () => notes.map((n) => ({ side: n.side, lineNumber: n.line, metadata: { key: n.key } }));
   const build = () => kind === 'file'
-    ? { id, type: 'file', file: { name: item.name, contents: item.contents }, annotations: annotations(), version }
-    : { id, type: 'diff', fileDiff: parseDiffFromFile({ name: item.oldName ?? item.name, contents: item.old }, { name: item.name, contents: item.new }), annotations: annotations(), version };
+    ? { id, type: 'file', file: contents(item.name, item.contents), annotations: annotations(), version }
+    : { id, type: 'diff', fileDiff: parseDiffFromFile(contents(item.oldName ?? item.name, item.old), contents(item.name, item.new)), annotations: annotations(), version };
   viewer.setup(host);
   viewer.setItems([build()]);
   const splitter = kind === 'diff' && style === 'split' ? addSplitter(host) : null;

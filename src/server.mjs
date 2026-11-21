@@ -11,11 +11,15 @@ import { exportDrafts } from './github.mjs';
 import { answeredThreads, lastReviewedHead, rangeDiff, sinceReview } from './rounds.mjs';
 import { ensureCommit, removeWorktree } from './repo.mjs';
 import { STAGES } from './stages.mjs';
-import { parseSource } from './source.mjs';
+import { matchPaths, parseSource } from './source.mjs';
 
 // the bundle imports its node polyfills by absolute path, see vendor/README.md
 const VENDOR = new Map([
   ['/vendor/pierre-diffs.mjs', 'pierre-diffs-1.2.12.mjs.gz'],
+  // syntax highlighting in web workers: the pool manager, the worker, and the wasm regex engine the worker imports
+  ['/vendor/pierre-diffs-worker.mjs', 'pierre-diffs-worker-1.2.12.mjs.gz'],
+  ['/vendor/pierre-worker.js', 'pierre-worker-portable-1.2.12.js.gz'],
+  ['/vendor/wasm-B9ZqxnKj.js', 'pierre-worker-wasm-B9ZqxnKj.js.gz'],
   ['/node/process.mjs', 'node_process.mjs'],
   ['/node/buffer.mjs', 'node_buffer.mjs'],
   ['/node/events.mjs', 'node_events.mjs'],
@@ -47,6 +51,8 @@ export async function startServer({ home, port }) {
   const pipelines = new Pipelines({ db, home, notify });
   const questions = new Questions({ db, home, notify, pipelines });
   const roundsCache = new Map();
+  const trees = new Map(); // head -> the paths of its tree
+  // ponytail: no eviction, one list per analyzed head, a few MB each
 
   // resume what a previous server process did not finish
   for (const r of db.prepare("SELECT id FROM review WHERE status IN ('queued', 'running')").all()) {
@@ -156,6 +162,13 @@ export async function startServer({ home, port }) {
         }
       }
       return list;
+    },
+
+    // a short path from an AI answer -> the files at the head that it can mean
+    'GET /api/reviews/:id/resolve': async ({ id }, _, query) => {
+      const { review } = reviewOr404(id);
+      if (!trees.has(review.head)) trees.set(review.head, gitIn(review.repo_dir)('ls-tree', '-r', '--name-only', '-z', review.head).then((out) => out.split('\0').filter(Boolean)));
+      return { paths: matchPaths(await trees.get(review.head), query.get('path') ?? '').slice(0, 30) };
     },
 
     'POST /api/reviews/:id/run': ({ id }, body) => {

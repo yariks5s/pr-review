@@ -1,5 +1,4 @@
 // routing, data, live updates and the shared parts of the UI
-import { mountView } from './diff.mjs';
 import * as views from './views.mjs';
 
 export const $ = (id) => document.getElementById(id);
@@ -72,56 +71,78 @@ export function index() {
   return { hunks, unitOf, riskOf, commitIndex, verdict, viewed: new Set(d.viewed) };
 }
 
-// markdown-lite: paragraphs, code, bold, links, `path:line` links and <q ref> quotes with their check
+// markdown-lite with code links: `path:line`, path:line in plain text, and `:line` or (:line) for the last path
+const PATH = '(?:[\\w.+-]+/)*[\\w+-][\\w.+-]*\\.[A-Za-z]\\w*';
+const INLINE = new RegExp([
+  '<q ref="([^"]+)">([\\s\\S]*?)</q>', // 1 ref, 2 quote
+  '`([^`]+)`', // 3 code
+  '\\*\\*([^*]+)\\*\\*', // 4 bold
+  '(https://github\\.com/[^\\s<)]+)', // 5 link
+  `(${PATH}):(\\d+)(?:-(\\d+))?`, // 6 path, 7 start, 8 end
+  '\\(:(\\d+)(?:-(\\d+))?\\)', // 9 start, 10 end of the last path
+].join('|'), 'g');
+const CODE_REF = new RegExp(`^(${PATH})(?::(\\d+)(?:-(\\d+))?)?$`);
+
 export function md(text, checks = []) {
-  const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-  const okOf = (ref, quote) => checks.find((c) => c.ref === ref && c.quote === quote)?.ok;
-  const quotes = [];
-  let src = text.replace(/<q ref="([^"]+)">([\s\S]*?)<\/q>/g, (_, ref, quote) => `\u0000${quotes.push({ ref, quote }) - 1}\u0000`);
-  const blocks = src.split(/```/);
-  const out = blocks.map((b, i) => {
-    if (i % 2) return `<pre>${esc(b.replace(/^\w*\n/, ''))}</pre>`;
-    return esc(b).split(/\n{2,}/).map((p) => `<p>${p
-      .replace(/`([^`]+)`/g, (_, c) => {
-        const m = /^([\w./+-]+):(\d+)(?:-(\d+))?$/.exec(c);
-        return m ? `<a data-src="${m[1]}" data-line="${m[2]}"><code>${c}</code></a>` : `<code>${c}</code>`;
-      })
-      .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
-      .replace(/(https:\/\/github\.com\/[^\s<)]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>')
-      .replace(/\n/g, '<br>')}</p>`).join('');
-  }).join('');
+  let lastPath = null;
+  const codeLink = (path, start, end, label) => {
+    lastPath = path;
+    return h('a', { className: 'coderef', title: `Open ${path}:${start} in the Files tab`, onclick: () => openSource(path, start, 'head', [start, end ?? start]) }, h('code', {}, label));
+  };
+  const inline = (str) => {
+    const out = [];
+    let last = 0;
+    for (const m of str.matchAll(INLINE)) {
+      if (m.index > last) out.push(str.slice(last, m.index));
+      last = m.index + m[0].length;
+      if (m[1] != null) {
+        const bad = checks.find((c) => c.ref === m[1] && c.quote === m[2])?.ok === false;
+        out.push(h('span', { className: `qref${bad ? ' bad' : ''}`, title: `${m[1]}${bad ? ' — the quote is not in this source' : ''}` }, `“${m[2]}”`));
+      } else if (m[3] != null) {
+        const ref = CODE_REF.exec(m[3]);
+        const bare = /^:(\d+)(?:-(\d+))?$/.exec(m[3]);
+        if (ref && (ref[2] || ref[1].includes('/'))) out.push(codeLink(ref[1], +(ref[2] ?? 1), ref[3] && +ref[3], m[3]));
+        else if (bare && lastPath) out.push(codeLink(lastPath, +bare[1], bare[2] && +bare[2], m[3]));
+        else out.push(h('code', {}, m[3]));
+      } else if (m[4] != null) out.push(h('b', {}, m[4]));
+      else if (m[5] != null) out.push(h('a', { href: m[5], target: '_blank', rel: 'noopener' }, m[5]));
+      else if (m[6] != null) out.push(codeLink(m[6], +m[7], m[8] && +m[8], m[0]));
+      else if (m[9] != null && lastPath) out.push('(', codeLink(lastPath, +m[9], m[10] && +m[10], `:${m[9]}${m[10] ? `-${m[10]}` : ''}`), ')');
+      else out.push(m[0]);
+    }
+    out.push(str.slice(last));
+    return out;
+  };
   const node = h('div', { className: 'md' });
-  node.innerHTML = out.replace(/\u0000(\d+)\u0000/g, (_, i) => {
-    const q = quotes[+i];
-    const ok = okOf(q.ref, q.quote);
-    return `<span class="qref${ok === false ? ' bad' : ''}" title="${esc(q.ref)}${ok === false ? ' — the quote is not in this source' : ''}">“${esc(q.quote)}”</span>`;
+  text.split('```').forEach((block, i) => {
+    if (i % 2) return node.append(h('pre', {}, block.replace(/^\w*\n/, '')));
+    for (const para of block.split(/\n{2,}/)) {
+      const lines = para.split('\n').filter((l) => l.trim());
+      if (!lines.length) continue;
+      if (lines.every((l) => /^\s*[-*] /.test(l))) node.append(h('ul', {}, lines.map((l) => h('li', {}, inline(l.replace(/^\s*[-*] /, ''))))));
+      else node.append(h('p', {}, lines.flatMap((l, j) => [j ? h('br') : '', ...inline(l)])));
+    }
   });
-  node.querySelectorAll('a[data-src]').forEach((a) => a.addEventListener('click', () => openSource(a.dataset.src, +a.dataset.line)));
   return node;
 }
 
-// full-file viewer in a modal, at the head or the base
-export async function openSource(path, line = 1, rev = 'head', highlight = null) {
-  const modal = $('modal');
-  const host = h('div', { className: 'diffhost' });
-  const close = () => { view?.destroy(); modal.hidden = true; modal.replaceChildren(); };
-  modal.replaceChildren(h('div', { className: 'box' },
-    h('div', { className: 'bar' }, h('b', { className: 'mono grow ellipsis' }, `${path}:${line}`), badge(rev === 'base' ? 'base' : 'PR head', 'unknown'),
-      h('button', { onclick: () => openSource(path, line, rev === 'base' ? 'head' : 'base') }, rev === 'base' ? 'Show the PR head' : 'Show the base'),
-      h('button', { onclick: close }, 'Close')),
-    host));
-  modal.hidden = false;
-  modal.onclick = (e) => e.target === modal && close();
-  let view = null;
-  try {
-    const { content } = await api('GET', `/api/reviews/${S.id}/source?path=${encodeURIComponent(path)}&rev=${rev}`);
-    const end = highlight?.[1] ?? line;
-    const css = `${Array.from({ length: Math.max(1, end - (highlight?.[0] ?? line) + 1) }, (_, i) => `[data-line="${(highlight?.[0] ?? line) + i}"]`).join(',')}{background: light-dark(#fff3c4, #3a3010) !important}`;
-    view = mountView(host, { kind: 'file', name: path, contents: content }, { css });
-    setTimeout(() => view.scrollTo(line), 150);
-  } catch (err) {
-    host.replaceChildren(h('div', { className: 'empty error' }, err.message));
+// opens code in the Files tab; a short path from an AI answer is resolved first
+export async function openSource(path, line = 1, rev = 'head', range = null) {
+  const [start, end] = range ?? [line, line];
+  const target = `L${start}${end > start ? `-${end}` : ''}`;
+  let paths = S.data.files.some((f) => f.path === path) ? [path] : S.data.files.filter((f) => f.path.endsWith(`/${path}`)).map((f) => f.path);
+  if (paths.length !== 1) {
+    try { paths = (await api('GET', `/api/reviews/${S.id}/resolve?path=${encodeURIComponent(path)}`)).paths; } catch (err) { return toast(err.message); }
   }
+  if (!paths.length) return toast(`There is no ${path} at the PR head.`);
+  if (paths.length === 1) return go('files', paths[0], target);
+  // several files end with this path: let the reviewer choose
+  const p = $('popover');
+  p.replaceChildren(h('div', { className: 'ranges' }, `${paths.length} files end with ${path}:`),
+    ...paths.map((x) => h('div', {}, h('a', { className: 'mono', onclick: () => { p.hidden = true; go('files', x, target); } }, x))));
+  p.style.left = `${Math.min(S.mouse.x + 10, innerWidth - 400)}px`;
+  p.style.top = `${Math.min(S.mouse.y + 10, innerHeight - 260)}px`;
+  p.hidden = false;
 }
 
 // a thread of questions and answers; `compact` for notes inside the diff
@@ -334,7 +355,7 @@ function findDeep(id) {
 addEventListener('keydown', (e) => {
   S.ctrl = e.ctrlKey || e.metaKey;
   if (e.target.closest?.('input, textarea, select')) return;
-  if (e.key === 'Escape') { $('popover').hidden = true; if (!$('modal').hidden) $('modal').querySelector('button:last-child')?.click(); return; }
+  if (e.key === 'Escape') { $('popover').hidden = true; return; }
   if ((e.key === 'c' || e.key === '?') && S.selection.length) { e.preventDefault(); return showPopover(); }
   views.onKey?.(app, e);
 });

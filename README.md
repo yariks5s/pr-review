@@ -66,6 +66,8 @@ The app checks each quote of the AI against its source and drops the quotes that
 
 In the Files tab, drag the borders to resize the file tree, the side panel, and the two columns of a split diff. Double-click a border to reset it. The side panel shows the purpose of the hunk, its bugs and your questions. The other details are in collapsed sections, which remember if you open them.
 
+A code reference in an answer (`file.cpp:120-130`, a short path, or `:120` for the last file) opens in the Files tab. A line outside the hunks opens the whole file, and a file that the PR does not change opens at the PR head. If several files end with a short path, a list asks which one.
+
 Select lines in a diff to ask a question about them or to write a draft comment. Ctrl or Cmd adds a range, also in another file. The answer appears next to the code. Keys: `j`/`k` next and previous hunk, `v` mark the hunk viewed, `c` or `?` open the question box for the selection.
 
 The "viewed" mark of a hunk stays valid after a new push while the hunk content does not change. The "Export drafts" button in the header makes a pending GitHub review from the drafts. The app never submits a review.

@@ -42,3 +42,14 @@ gzip -9 pierre-diffs-<version>.mjs
 # refetch each polyfill the bundle (transitively) imports, re-audit, update the
 # table and the VENDOR_FILES map in server.mjs
 ```
+
+## Syntax highlighting in web workers
+
+Without workers, the renderer highlights a file in the main thread: a 1700-line C++ diff blocks the page for 1.4 s.
+These files move the work to a pool of web workers. All three files have no network calls. The 11 `fetch(` matches in the pool bundle are words in the PHP grammar, the same as in the main bundle.
+
+| file | served at | source | sha256 of the uncompressed file |
+| --- | --- | --- | --- |
+| `pierre-diffs-worker-1.2.12.mjs.gz` | `/vendor/pierre-diffs-worker.mjs` | `https://esm.sh/@pierre/diffs@1.2.12/es2022/worker.bundle.mjs` (the pool manager) | `7caa8c89dae6a22e3f10c98632e6807a70f9f66530facb3b0ac1eb08285949b4` |
+| `pierre-worker-portable-1.2.12.js.gz` | `/vendor/pierre-worker.js` | `https://unpkg.com/@pierre/diffs@1.2.12/dist/worker/worker-portable.js` (the worker) | `392f1a2e39fdb1dd4a34f8a8a40b1d7ec8758a307596bbadcc7064fa3523c47e` |
+| `pierre-worker-wasm-B9ZqxnKj.js.gz` | `/vendor/wasm-B9ZqxnKj.js` | `https://unpkg.com/@pierre/diffs@1.2.12/dist/worker/wasm-B9ZqxnKj.js` (the regex engine that the worker imports) | `68c50b410caa9c8a8e0618363b1ec38e38966ed6df044fe7d0bb9086d7c0f0a4` |

@@ -11,7 +11,7 @@ import { exportDrafts } from './github.mjs';
 import { answeredThreads, lastReviewedHead, rangeDiff, sinceReview } from './rounds.mjs';
 import { ensureCommit, removeWorktree } from './repo.mjs';
 import { STAGES } from './stages.mjs';
-import { matchPaths, parseSource } from './source.mjs';
+import { fuzzyFind, matchPaths, parseSource } from './source.mjs';
 import { blameCommits } from './blame.mjs';
 
 // the bundle imports its node polyfills by absolute path, see vendor/README.md
@@ -54,6 +54,10 @@ export async function startServer({ home, port }) {
   const roundsCache = new Map();
   const trees = new Map(); // head -> the paths of its tree
   // ponytail: no eviction, one list per analyzed head, a few MB each
+  const treeOf = (review) => {
+    if (!trees.has(review.head)) trees.set(review.head, gitIn(review.repo_dir)('ls-tree', '-r', '--name-only', '-z', review.head).then((out) => out.split('\0').filter(Boolean)));
+    return trees.get(review.head);
+  };
 
   // resume what a previous server process did not finish
   for (const r of db.prepare("SELECT id FROM review WHERE status IN ('queued', 'running')").all()) {
@@ -156,8 +160,32 @@ export async function startServer({ home, port }) {
     // a short path from an AI answer -> the files at the head that it can mean
     'GET /api/reviews/:id/resolve': async ({ id }, _, query) => {
       const { review } = reviewOr404(id);
-      if (!trees.has(review.head)) trees.set(review.head, gitIn(review.repo_dir)('ls-tree', '-r', '--name-only', '-z', review.head).then((out) => out.split('\0').filter(Boolean)));
-      return { paths: matchPaths(await trees.get(review.head), query.get('path') ?? '').slice(0, 30) };
+      return { paths: matchPaths(await treeOf(review), query.get('path') ?? '').slice(0, 30) };
+    },
+    // quick open: the files at the head that match a query
+    'GET /api/reviews/:id/find': async ({ id }, _, query) => {
+      const { review, files } = reviewOr404(id);
+      const changed = new Set(files.map((f) => f.path));
+      return { paths: fuzzyFind(await treeOf(review), query.get('q') ?? '', 50).map((path) => ({ path, changed: changed.has(path) })) };
+    },
+    // the explorer: the entries of one directory at the head
+    'GET /api/reviews/:id/ls': async ({ id }, _, query) => {
+      const { review, files } = reviewOr404(id);
+      const dir = (query.get('dir') ?? '').replace(/^\/+|\/+$/g, '');
+      if (dir.split('/').includes('..')) throw new HttpError(400, 'bad directory');
+      const out = await gitIn(review.repo_dir)('ls-tree', '-z', review.head, ...(dir ? ['--', `${dir}/`] : []));
+      const changed = files.map((f) => f.path);
+      const entries = out.split('\0').filter(Boolean).map((line) => {
+        const [meta, path] = line.split('\t');
+        const type = meta.split(' ')[1];
+        return {
+          name: path.slice(dir ? dir.length + 1 : 0), path,
+          type: type === 'tree' ? 'dir' : type === 'commit' ? 'submodule' : 'file',
+          changed: type === 'tree' ? changed.some((c) => c.startsWith(`${path}/`)) : changed.includes(path),
+        };
+      });
+      const order = { dir: 0, submodule: 1, file: 2 };
+      return { dir, entries: entries.sort((a, b) => order[a.type] - order[b.type] || a.name.localeCompare(b.name)) };
     },
 
     'POST /api/reviews/:id/run': ({ id }, body) => {

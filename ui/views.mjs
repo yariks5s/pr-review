@@ -182,7 +182,23 @@ export function overview(app) {
 
 // ---------- files ----------
 
+// the left panel: the changed files, or an explorer of the whole repository at the head
 function treeNode(app, current) {
+  const { S, h } = app;
+  const mode = localStorage.getItem('treeMode') ?? 'changed';
+  const setMode = (m) => { localStorage.setItem('treeMode', m); app.$('tree').replaceWith(treeNode(app, current)); };
+  const tree = h('nav', { id: 'tree' },
+    h('div', { className: 'treebar' },
+      h('button', { className: `small${mode === 'changed' ? ' primary' : ''}`, onclick: () => setMode('changed') }, `Changed ${S.data.files.length}`),
+      h('button', { className: `small${mode === 'all' ? ' primary' : ''}`, onclick: () => setMode('all') }, 'All files'),
+      h('span', { className: 'grow' }),
+      h('button', { className: 'small', title: 'Open any file of the repository (Ctrl+P or t)', onclick: () => app.quickOpen() }, '⌕ Open')));
+  if (mode === 'all') explorer(app, tree, current);
+  else changedFiles(app, tree, current);
+  return tree;
+}
+
+function changedFiles(app, tree, current) {
   const { S, h, index } = app;
   const ix = index();
   const desc = new Map((S.results.files?.files ?? []).map((f) => [f.path, f]));
@@ -193,7 +209,6 @@ function treeNode(app, current) {
     if (!byDir.has(dir)) byDir.set(dir, []);
     byDir.get(dir).push(f);
   }
-  const tree = h('nav', { id: 'tree' });
   for (const [dir, list] of byDir) {
     if (dir) tree.append(h('div', { className: 'dir mono' }, `${dir}/`));
     for (const f of list) {
@@ -207,8 +222,78 @@ function treeNode(app, current) {
         h('span', { className: 'plus mono' }, `+${f.additions}`), h('span', { className: 'minus mono' }, `−${f.deletions}`)));
     }
   }
-  return tree;
 }
+
+// the repository at the head; a directory loads when it opens, and the directories of the open file are open
+const lsCache = new Map(); // "review:head:dir" -> entries
+const expandedKey = (app) => `expanded:${app.S.id}`;
+function explorer(app, tree, current) {
+  const { S, h, api } = app;
+  let open;
+  try { open = new Set(JSON.parse(localStorage.getItem(expandedKey(app)) ?? '[]')); } catch { open = new Set(); }
+  if (current) for (let i = current.indexOf('/'); i > 0; i = current.indexOf('/', i + 1)) open.add(current.slice(0, i));
+  const save = () => { try { localStorage.setItem(expandedKey(app), JSON.stringify([...open])); } catch {} };
+  const ls = (dir) => {
+    const key = `${S.id}:${S.data.review.head}:${dir}`;
+    if (!lsCache.has(key)) lsCache.set(key, api('GET', `/api/reviews/${S.id}/ls?dir=${encodeURIComponent(dir)}`).then((r) => r.entries).catch((err) => { lsCache.delete(key); throw err; }));
+    return lsCache.get(key);
+  };
+  const render = async (dir, depth, into) => {
+    let entries;
+    try { entries = await ls(dir); } catch (err) { return into.append(h('div', { className: 'error', style: `padding-left:${12 + depth * 12}px` }, err.message)); }
+    for (const e of entries) {
+      const pad = `padding-left:${8 + depth * 12}px`;
+      if (e.type === 'dir') {
+        const children = h('div');
+        const row = h('a', { className: 'file entry', style: pad, title: e.path },
+          h('span', { className: 'chev' }, open.has(e.path) ? '▾' : '▸'), h('span', { className: `name mono${e.changed ? ' changed' : ''}` }, `${e.name}/`));
+        row.addEventListener('click', async () => {
+          if (open.has(e.path)) { open.delete(e.path); children.replaceChildren(); row.firstChild.textContent = '▸'; }
+          else { open.add(e.path); row.firstChild.textContent = '▾'; await render(e.path, depth + 1, children); }
+          save();
+        });
+        into.append(row, children);
+        if (open.has(e.path)) await render(e.path, depth + 1, children);
+      } else if (e.type === 'submodule') {
+        into.append(h('div', { className: 'file entry muted', style: pad, title: `${e.path} is a submodule` }, h('span', { className: 'chev' }, ''), h('span', { className: 'name mono' }, `${e.name} (submodule)`)));
+      } else {
+        into.append(h('a', { className: `file entry${e.path === current ? ' on' : ''}`, style: pad, href: app.link('files', e.path), title: e.path },
+          h('span', { className: 'chev' }, ''), h('span', { className: `name mono${e.changed ? ' changed' : ''}` }, e.name), e.changed ? h('span', { className: 'unviewed', title: 'changed by the PR' }, '●') : ''));
+      }
+    }
+  };
+  const body = h('div');
+  tree.append(body);
+  render('', 0, body).then(() => tree.querySelector('.file.on')?.scrollIntoView({ block: 'center' }));
+}
+
+// the open files above the editor, like the tabs of an editor
+const tabsKey = (app) => `tabs:${app.S.id}`;
+function openTabs(app, current) {
+  const { h } = app;
+  let tabs;
+  try { tabs = JSON.parse(localStorage.getItem(tabsKey(app)) ?? '[]'); } catch { tabs = []; }
+  if (current && !tabs.includes(current)) tabs = [...tabs, current].slice(-12);
+  const save = () => { try { localStorage.setItem(tabsKey(app), JSON.stringify(tabs)); } catch {} };
+  save();
+  const strip = h('div', { className: 'tabsbar' });
+  for (const path of tabs) {
+    const changed = app.S.data.files.some((f) => f.path === path);
+    strip.append(h('a', { className: `tab${path === current ? ' on' : ''}${changed ? '' : ' outside'}`, href: app.link('files', path), title: `${path}${changed ? '' : '\nnot changed in this PR'}` },
+      h('span', { className: 'mono' }, path.split('/').pop()),
+      h('span', { className: 'x', title: 'Close', onclick: (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const i = tabs.indexOf(path);
+        tabs = tabs.filter((p) => p !== path);
+        save();
+        if (path === current) app.go('files', tabs[Math.min(i, tabs.length - 1)] ?? null);
+        else strip.replaceWith(openTabs(app, current));
+      } }, '×')));
+  }
+  return strip;
+}
+
 
 // notes inside the diff: question threads, drafts and GitHub threads of one file
 function fileNotes(app, path, file) {
@@ -342,7 +427,7 @@ export async function files(app, { refresh }) {
   const lines = /^L(\d+)(?:-(\d+))?$/.exec(target ?? '');
   const range = lines && [+lines[1], +(lines[2] ?? lines[1])];
   // a link from an answer or the blast radius can point at a file that the PR does not change
-  if (path && range && !S.data.files.some((f) => f.path === path)) return outsideFile(app, path, range);
+  if (path && !S.data.files.some((f) => f.path === path)) return outsideFile(app, path, range);
   if (!path || !S.data.files.some((f) => f.path === path)) path = S.data.files[0]?.path;
   if (!path) return layout(app, h('div', { className: 'empty' }, 'The PR has no changed files.'));
   const hunkFromTarget = target && ix.hunks.has(target) ? target : null;
@@ -361,6 +446,7 @@ export async function files(app, { refresh }) {
   const host = h('div', { className: 'diffhost' });
   const bar = h('div', { className: 'riskbar' });
   const center = h('section', { id: 'center' },
+    openTabs(app, path),
     h('div', { className: 'filebar' }, h('span', { className: `st ${f.status}` }, f.status), h('b', { className: 'mono ellipsis' }, f.oldPath ? `${f.oldPath} → ${f.path}` : f.path),
       desc ? h('span', { className: 'muted ellipsis grow', title: desc.summary }, desc.summary) : h('span', { className: 'grow' }),
       h('button', { className: 'small', onclick: async () => { for (const hk of f.hunks) await app.api('POST', `/api/reviews/${S.id}/viewed`, { hash: hk.hash, viewed: true }); await app.reload(); } }, 'Mark file viewed'),
@@ -439,21 +525,23 @@ async function outsideFile(app, path, range) {
   const { S, h, api, badge } = app;
   const host = h('div', { className: 'diffhost' });
   const center = h('section', { id: 'center' },
+    openTabs(app, path),
     h('div', { className: 'filebar' }, h('b', { className: 'mono ellipsis' }, path), badge('not changed in this PR', 'unknown'), h('span', { className: 'grow' }),
       h('span', { className: 'muted' }, `PR head ${app.short(S.data.review.head)}`)),
     h('div', { className: 'diffwrap' }, host));
   const side = h('aside', { id: 'side' }, h('h3', {}, 'File'), h('p', { className: 'muted' }, 'The PR does not change this file. The view shows it at the PR head.'),
     h('p', {}, h('a', { href: app.link('files') }, 'Back to the changed files')));
-  layout(app, treeNode(app, null), gutter(app, 'tree'), center, gutter(app, 'side'), side);
-  Object.assign(ON, { path, target: `L${range[0]}` });
+  layout(app, treeNode(app, path), gutter(app, 'tree'), center, gutter(app, 'side'), side);
+  Object.assign(ON, { path, target: range ? `L${range[0]}` : null });
   try {
     const { content } = await api('GET', `/api/reviews/${S.id}/source?path=${encodeURIComponent(path)}`);
     if (ON.path !== path) return;
     ON.view = mountView(host, { kind: 'file', name: path, contents: content }, {
-      css: rangeCss([{ side: 'additions', start: range[0], end: range[1], css: 'background: light-dark(#fff3c4, #3a3010) !important' }], 'file'),
+      css: range ? rangeCss([{ side: 'additions', start: range[0], end: range[1], css: 'background: light-dark(#fff3c4, #3a3010) !important' }], 'file') : '',
+      notes: fileNotes(app, path, { old: '', new: content }), renderNote: (n) => renderNote(app, n),
       onSelect: app.onSelect,
     });
-    setTimeout(() => ON.view?.scrollTo(range[0]), 150);
+    if (range) setTimeout(() => ON.view?.scrollTo(range[0]), 150);
   } catch (err) {
     host.replaceChildren(h('div', { className: 'empty error' }, err.message));
   }

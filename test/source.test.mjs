@@ -34,3 +34,20 @@ test('a short path from an AI answer resolves to the files that end with it', ()
   assert.deepEqual(matchPaths(tree, 'Utils.cpp'), ['src/A/Utils.cpp', 'src/B/Utils.cpp']);
   assert.deepEqual(matchPaths(tree, 'Missing.cpp'), []);
 });
+
+test('the file finder matches a basename first, then a path, then the letters in order', async () => {
+  const { fuzzyFind } = await import('../src/source.mjs');
+  const tree = [
+    'src/Processors/QueryPlan/Optimizations/filterPushDown.cpp',
+    'src/Processors/QueryPlan/FilterStep.cpp',
+    'tests/queries/0_stateless/05830_filter_push_down_below_rollup_cube.sql',
+    'src/Processors/QueryPlan/RollupStep.h',
+    'docs/filter.md',
+  ];
+  assert.equal(fuzzyFind(tree, 'filterPushDown')[0], 'src/Processors/QueryPlan/Optimizations/filterPushDown.cpp');
+  assert.equal(fuzzyFind(tree, 'rollupstep')[0], 'src/Processors/QueryPlan/RollupStep.h');
+  assert.equal(fuzzyFind(tree, 'fpd')[0], 'src/Processors/QueryPlan/Optimizations/filterPushDown.cpp');
+  assert.ok(fuzzyFind(tree, 'QueryPlan/filterst').includes('src/Processors/QueryPlan/FilterStep.cpp'));
+  assert.deepEqual(fuzzyFind(tree, 'zzz'), []);
+  assert.deepEqual(fuzzyFind(tree, ''), []);
+});

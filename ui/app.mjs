@@ -305,7 +305,56 @@ async function route() {
   await (views[S.tab] ?? views.overview)(app, { refresh: false });
 }
 
-export const app = { S, h, $, api, badge, short, toast, md, go, link, fileData, index, openSource, threadNode, onSelect, showPopover, reload };
+// quick open (Ctrl+P): any file of the repository at the PR head
+export function quickOpen() {
+  if (!S.id) return;
+  const p = $('palette');
+  let results = [], active = 0, timer = null, seq = 0;
+  const list = h('div', { className: 'results' });
+  const input = h('input', { placeholder: 'Open a file of the repository by name or path', spellcheck: false });
+  const close = () => { p.hidden = true; p.replaceChildren(); };
+  const open = (path) => { close(); go('files', path); };
+  const draw = () => list.replaceChildren(...(results.length ? results.map((r, i) => h('div', { className: `result${i === active ? ' on' : ''}`, onmousedown: (e) => { e.preventDefault(); open(r.path); } },
+    h('span', { className: 'mono' }, r.path.split('/').pop()), h('span', { className: 'muted mono ellipsis grow' }, ` ${r.path.slice(0, r.path.lastIndexOf('/') + 1)}`), r.changed ? badge('changed', 'done') : ''))
+    : [h('div', { className: 'muted', style: 'padding:8px 12px' }, input.value.trim() ? 'No file matches.' : 'Type a name, a path, or letters of it, for example "fpd".')]));
+  const recent = () => {
+    let tabs = [];
+    try { tabs = JSON.parse(localStorage.getItem(`tabs:${S.id}`) ?? '[]'); } catch {}
+    return [...tabs].reverse().map((path) => ({ path, changed: S.data.files.some((f) => f.path === path) }));
+  };
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    const q = input.value.trim();
+    if (!q) { results = recent(); active = 0; return draw(); }
+    timer = setTimeout(async () => {
+      const mine = ++seq;
+      const res = await api('GET', `/api/reviews/${S.id}/find?q=${encodeURIComponent(q)}`).catch((err) => (toast(err.message), { paths: [] }));
+      if (mine !== seq) return;
+      results = res.paths;
+      active = 0;
+      draw();
+    }, 60);
+  });
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Escape') close();
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      active = Math.max(0, Math.min(results.length - 1, active + (e.key === 'ArrowDown' ? 1 : -1)));
+      draw();
+      list.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
+    }
+    if (e.key === 'Enter' && results[active]) open(results[active].path);
+  });
+  input.addEventListener('blur', () => setTimeout(close, 150));
+  results = recent();
+  p.replaceChildren(h('div', { className: 'box' }, input, list));
+  p.hidden = false;
+  draw();
+  input.focus();
+}
+
+export const app = { S, h, $, api, badge, short, toast, md, go, link, fileData, index, openSource, threadNode, onSelect, showPopover, reload, quickOpen };
 
 // live updates
 let pending = null;
@@ -361,8 +410,10 @@ function findDeep(id) {
 
 addEventListener('keydown', (e) => {
   S.ctrl = e.ctrlKey || e.metaKey;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p' && S.id) { e.preventDefault(); return quickOpen(); }
   if (e.target.closest?.('input, textarea, select')) return;
   if (e.key === 'Escape') { $('popover').hidden = true; return; }
+  if (e.key === 't' && !e.ctrlKey && !e.metaKey && !e.altKey && S.id) { e.preventDefault(); return quickOpen(); }
   if ((e.key === 'c' || e.key === '?') && S.selection.length) { e.preventDefault(); return showPopover(); }
   views.onKey?.(app, e);
 });

@@ -67,3 +67,14 @@ test('requests from other sites are rejected', async () => {
   assert.equal(rebind.statusCode, 403);
   assert.equal((await post({ url: 'https://evil.example/a/b/pull/1' })).status, 400);
 });
+
+test('quick open finds any file of the head, and the explorer lists one directory', async () => {
+  const { id } = await (await post({ dir: fx.dir, base: 'master', head: 'pr' })).json();
+  await waitDone(id);
+  const found = await get(`/api/reviews/${id}/find?q=movd`);
+  assert.deepEqual(found.paths[0], { path: 'moved.txt', changed: true });
+  assert.deepEqual((await get(`/api/reviews/${id}/find?q=d.txt`)).paths[0], { path: 'd.txt', changed: false });
+  const root = await get(`/api/reviews/${id}/ls`);
+  assert.deepEqual(root.entries.map((e) => [e.name, e.type, e.changed]), [['a.txt', 'file', true], ['b.txt', 'file', true], ['d.txt', 'file', false], ['moved.txt', 'file', true], ['new.txt', 'file', true]]);
+  assert.equal((await fetch(`${url}/api/reviews/${id}/ls?dir=../x`)).status, 400);
+});

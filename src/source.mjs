@@ -39,3 +39,36 @@ export function matchPaths(tree, query) {
   if (tree.includes(q)) return [q];
   return tree.filter((p) => p.endsWith(`/${q}`));
 }
+
+// a score for a path and a lower-case query: a basename match is best, then a path match, then the letters in order
+function fuzzyScore(path, q) {
+  const lower = path.toLowerCase();
+  const base = lower.lastIndexOf('/') + 1;
+  const inBase = lower.indexOf(q, base);
+  if (inBase >= 0) return 2000 + (inBase === base ? 500 : 0) - (lower.length - base);
+  const inPath = lower.indexOf(q);
+  if (inPath >= 0) return 1000 - lower.length / 10;
+  let score = 0, from = 0, last = -2;
+  for (const ch of q) {
+    const j = lower.indexOf(ch, from);
+    if (j < 0) return null;
+    // a word starts after a separator, or at an upper-case letter in camelCase
+    const wordStart = j === 0 || '/_.- '.includes(lower[j - 1]) || (path[j] !== lower[j] && path[j - 1] === lower[j - 1]);
+    score += (j === last + 1 ? 5 : 0) + (j >= base ? 3 : 0) + (wordStart ? 4 : 0);
+    last = j;
+    from = j + 1;
+  }
+  return score - lower.length / 50;
+}
+
+// the best `limit` paths for a query, like the quick open of an editor
+export function fuzzyFind(paths, query, limit = 50) {
+  const q = query.toLowerCase().replace(/\s+/g, '');
+  if (!q) return [];
+  const scored = [];
+  for (const p of paths) {
+    const s = fuzzyScore(p, q);
+    if (s != null) scored.push([s, p]);
+  }
+  return scored.sort((a, b) => b[0] - a[0] || a[1].length - b[1].length).slice(0, limit).map(([, p]) => p);
+}

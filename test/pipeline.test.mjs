@@ -1,0 +1,163 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { makeFixture } from './fixture.mjs';
+import { startTestServer } from './helpers.mjs';
+
+let fx, t, id, results, review;
+before(async () => {
+  fx = makeFixture();
+  t = await startTestServer();
+  id = (await t.api('POST', '/api/reviews', { dir: fx.dir, base: 'master', head: 'pr' })).body.id;
+  await t.waitDone(id);
+  review = await t.get(`/api/reviews/${id}`);
+  results = await t.get(`/api/reviews/${id}/results`);
+});
+after(async () => {
+  await t.close();
+  fx.cleanup();
+});
+
+test('the full pipeline runs all 13 stages', () => {
+  assert.equal(review.review.status, 'done', review.review.error);
+  assert.deepEqual(review.run.stages.map((s) => [s.stage, s.status]), [
+    'collect', 'provenance', 'files', 'units', 'story', 'history', 'risk', 'blast', 'scope', 'checklist', 'codex', 'verify', 'summary',
+  ].map((s) => [s, 'done']));
+  const codex = review.run.stages.find((s) => s.stage === 'codex');
+  assert.equal(codex.backend, 'codex');
+  assert.equal(review.run.stages.find((s) => s.stage === 'verify').model, 'opus');
+  assert.equal(t.calls().find((c) => c.bin === 'codex').sandbox, 'read-only');
+});
+
+test('each hunk is in exactly one change unit', () => {
+  const all = review.files.flatMap((f) => f.hunks.map((h) => h.id)).sort();
+  assert.deepEqual(results.units.units.flatMap((u) => u.hunks).sort(), all);
+});
+
+test('a quote that is not in its source is dropped, and an unsupported "stated" becomes "inferred"', () => {
+  const [u1, u2] = results.units.units;
+  assert.equal(u1.evidence.length, 1);
+  assert.equal(u1.why_source, 'stated');
+  assert.ok(results.units.dropped_evidence.some((d) => d.unit_id === 'U1' && d.reason === 'the quote is not in the source'));
+  assert.equal(u2.evidence.length, 0);
+  assert.equal(u2.why_source, 'inferred');
+  assert.equal(u2.downgraded, true);
+});
+
+test('the story places each unit, and history refs must exist', () => {
+  const placed = results.story.steps.flatMap((s) => s.units).sort();
+  assert.deepEqual(placed, results.units.units.map((u) => u.unit_id).sort());
+  assert.equal(results.story.steps.at(-1).title, 'Other changes');
+  assert.equal(results.history.story[0].unverified, false);
+  assert.equal(results.history.story[1].unverified, true);
+});
+
+test('risk scores are clamped and give a score per file', () => {
+  assert.equal(results.risk.hunks[0].score, 100);
+  assert.equal(results.risk.files['a.txt'], 100);
+});
+
+test('the checklist keeps only the code quotes that exist', () => {
+  assert.equal(results.checklist.items[0].evidence.length, 1);
+  assert.equal(results.checklist.items[0].dropped_evidence.length, 1);
+});
+
+test('codex findings: bad steps are dropped, commits filled, patches checked, related code checked', () => {
+  const [f1, f2] = results.codex.findings;
+  assert.equal(f1.walkthrough.length, 1);
+  assert.equal(f1.dropped_steps, 1);
+  assert.equal(f1.walkthrough[0].commit, fx.sha.c1);
+  assert.equal(f1.fix_applies, true);
+  assert.equal(f2.fix_applies, false);
+  assert.match(f2.fix_error, /patch/);
+  assert.deepEqual(results.codex.related_code.map((r) => r.file), ['b.txt']);
+  assert.deepEqual(results.codex.sessions, ['stub-thread']);
+});
+
+test('verification refutes and verifies findings', () => {
+  assert.deepEqual(results.verify.results.map((r) => [r.finding_id, r.verdict]), [['F1', 'verified'], ['F2', 'refuted']]);
+  assert.equal(results.summary.goal, 'stub goal');
+});
+
+test('a second run uses the cache and calls no agent', async () => {
+  const before = t.calls().length;
+  await t.api('POST', `/api/reviews/${id}/run`, { pipeline: 'full' });
+  await t.until(async () => (await t.get(`/api/reviews/${id}`)).run.id !== review.run.id);
+  await t.waitDone(id);
+  const again = await t.get(`/api/reviews/${id}`);
+  assert.deepEqual(again.run.stages.filter((s) => s.status !== 'cached').map((s) => s.stage), ['collect']);
+  assert.equal(t.calls().length, before);
+});
+
+for (const [mode, error] of [['quota', /Quota exceeded/], ['timeout', /timed out/], ['badschema', /does not match the schema/]]) {
+  test(`a codex failure (${mode}) fails the stage, skips verify and uses no other backend`, async () => {
+    process.env.STUB_CODEX_MODE = mode;
+    const before = t.calls().length;
+    try {
+      const last = (await t.get(`/api/reviews/${id}`)).run.id;
+      await t.api('POST', `/api/reviews/${id}/run`, { pipeline: 'bugs', force: true });
+      await t.until(async () => (await t.get(`/api/reviews/${id}`)).run.id !== last);
+      await t.waitDone(id);
+    } finally {
+      delete process.env.STUB_CODEX_MODE;
+    }
+    const { run, review: r } = await t.get(`/api/reviews/${id}`);
+    const codex = run.stages.find((s) => s.stage === 'codex');
+    assert.equal(codex.status, 'failed');
+    assert.match(codex.error, error);
+    assert.equal(run.stages.find((s) => s.stage === 'verify').status, 'skipped');
+    assert.match(r.error, /codex/);
+    const calls = t.calls().slice(before);
+    assert.equal(calls.filter((c) => c.bin === 'codex').length, 1);
+    assert.ok(!calls.some((c) => c.bin === 'claude' && /detailed first review|check a bug report/.test(c.task)));
+  });
+}
+
+test('a stage run keeps its trace and events', async () => {
+  const stage = review.run.stages.find((s) => s.stage === 'units');
+  const detail = await t.get(`/api/stage-runs/${stage.id}`);
+  assert.ok(detail.trace.reads.some((p) => p.endsWith('README.md')));
+  assert.ok(detail.trace.messages.some((m) => m.kind === 'thinking'));
+  assert.ok(detail.events.length >= 3);
+});
+
+test('a question about selected code gets an answer with checked quotes, and a follow-up resumes the session', async () => {
+  const { body: thread } = await t.api('POST', `/api/reviews/${id}/threads`, { ranges: [{ path: 'a.txt', side: 'additions', start: 3, end: 3 }], question: 'Why?' });
+  const answer = async (n) => t.until(async () => {
+    const th = (await t.get(`/api/reviews/${id}`)).threads.find((x) => x.id === thread.id);
+    const m = th.messages.filter((x) => x.role === 'assistant')[n];
+    return m && m.status !== 'running' && m;
+  });
+  const first = await answer(0);
+  assert.equal(first.status, 'done', first.text);
+  assert.match(first.text, /^Motivation: stated/);
+  assert.deepEqual(first.checks.map((c) => c.ok), [true, false]);
+
+  await t.api('POST', `/api/threads/${thread.id}`, { question: 'And then?' });
+  const second = await answer(1);
+  assert.equal(second.text, 'follow-up answer');
+  assert.equal(t.calls().filter((c) => c.bin === 'claude').at(-1).resume, 'stub-session');
+});
+
+test('"Ask Codex" resumes the Codex session of the finding', async () => {
+  const { body: thread } = await t.api('POST', `/api/reviews/${id}/threads`, { finding: 'F1', question: 'Is it real?' });
+  const m = await t.until(async () => {
+    const th = (await t.get(`/api/reviews/${id}`)).threads.find((x) => x.id === thread.id);
+    const a = th.messages.find((x) => x.role === 'assistant');
+    return a?.status !== 'running' && a;
+  });
+  assert.equal(m.text, 'codex follow-up answer');
+  assert.equal(t.calls().filter((c) => c.bin === 'codex').at(-1).resume, true);
+});
+
+test('the viewed state and drafts are stored; a local review cannot export', async () => {
+  const hash = review.files[0].hunks[0].hash;
+  await t.api('POST', `/api/reviews/${id}/viewed`, { hash, viewed: true });
+  const { status } = await t.api('POST', `/api/reviews/${id}/drafts`, { path: 'a.txt', side: 'additions', start: 3, end: 3, text: 'Rename this.' });
+  assert.equal(status, 200);
+  const now = await t.get(`/api/reviews/${id}`);
+  assert.deepEqual(now.viewed, [hash]);
+  assert.equal(now.drafts[0].body, 'Rename this.');
+  const res = await t.api('POST', `/api/reviews/${id}/export`);
+  assert.equal(res.status, 400);
+  assert.match(res.body.error, /local review/);
+});

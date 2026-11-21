@@ -1,27 +1,22 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { makeFixture } from './fixture.mjs';
-import { startServer } from '../src/server.mjs';
+import { startTestServer } from './helpers.mjs';
 
-let fx, home, server, url;
+let fx, t, url;
 before(async () => {
   fx = makeFixture();
-  home = mkdtempSync(join(tmpdir(), 'prreview-home-'));
-  server = await startServer({ home, port: 0 });
-  url = `http://127.0.0.1:${server.port}`;
+  t = await startTestServer();
+  url = t.url;
 });
 after(async () => {
-  await server.close();
+  await t.close();
   fx.cleanup();
-  rmSync(home, { recursive: true, force: true });
 });
 
 const post = (body, headers = {}) =>
-  fetch(`${url}/api/reviews`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  fetch(`${url}/api/reviews`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ pipeline: 'quick', ...body }) });
 const get = async (path) => (await fetch(url + path)).json();
 const waitDone = async (id) => {
   for (;;) {

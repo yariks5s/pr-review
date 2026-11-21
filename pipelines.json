@@ -1,0 +1,5 @@
+{
+  "quick": ["collect", "provenance", "files", "units", "story", "history", "summary"],
+  "full": ["collect", "provenance", "files", "units", "story", "history", "risk", "blast", "scope", "checklist", "codex", "verify", "summary"],
+  "bugs": ["collect", "provenance", "units", "codex", "verify", "summary"]
+}

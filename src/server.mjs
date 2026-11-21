@@ -1,13 +1,17 @@
 import { createServer } from 'node:http';
-import { mkdirSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import { openDb } from './db.mjs';
-import { analyze } from './analyze.mjs';
+import { json, now, openDb } from './db.mjs';
+import { APP, loadConfig, loadPipelines } from './config.mjs';
 import { gitIn } from './git.mjs';
+import { latestOutputs, loadReview, Pipelines } from './pipeline.mjs';
+import { Questions } from './qa.mjs';
+import { exportDrafts } from './github.mjs';
+import { answeredThreads, lastReviewedHead, rangeDiff, sinceReview } from './rounds.mjs';
+import { ensureCommit, removeWorktree } from './repo.mjs';
+import { STAGES } from './stages.mjs';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 // the bundle imports its node polyfills by absolute path, see vendor/README.md
 const VENDOR = new Map([
   ['/vendor/pierre-diffs.mjs', 'pierre-diffs-1.2.12.mjs.gz'],
@@ -17,14 +21,18 @@ const VENDOR = new Map([
   ['/node/tty.mjs', 'node_tty.mjs'],
   ['/node/async_hooks.mjs', 'node_async_hooks.mjs'],
 ]);
+const UI = new Set(['app.mjs', 'views.mjs', 'diff.mjs', 'style.css']);
 const PR_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/;
 const SUMMARY = 'id, key, status, progress, error, title, base, head, updated_at';
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
+const need = (value, message = 'not found') => {
+  if (value == null) throw new HttpError(404, message);
+  return value;
+};
 
-// request body -> the key and the source of a review
 function parseSource(body) {
   const m = PR_URL.exec(body.url ?? '');
   if (m) return { key: `${m[1]}/${m[2]}#${m[3]}`, source: { owner: m[1], repo: m[2], number: +m[3] } };
@@ -35,83 +43,213 @@ function parseSource(body) {
   throw new HttpError(400, 'expected {url: <GitHub PR URL>} or {dir, base, head}');
 }
 
+const hunkView = ({ lines, added, deleted, ...h }) => h;
+
 export async function startServer({ home, port }) {
   mkdirSync(home, { recursive: true });
   const db = openDb(join(home, 'db.sqlite'));
-  const summary = (id) => db.prepare(`SELECT ${SUMMARY} FROM review WHERE id = ?`).get(id);
-
   const clients = new Set();
-  const notify = (id) => {
-    for (const res of clients) res.write(`data: ${JSON.stringify(summary(id))}\n\n`);
+  const notify = (event) => {
+    if (event.type === 'review') Object.assign(event, db.prepare(`SELECT ${SUMMARY} FROM review WHERE id = ?`).get(event.id));
+    const data = `data: ${JSON.stringify(event)}\n\n`;
+    for (const res of clients) res.write(data);
   };
-  // one analysis at a time
-  let queue = Promise.resolve();
-  const enqueue = (id) => {
-    db.prepare("UPDATE review SET status = 'queued', progress = NULL, error = NULL, updated_at = datetime('now') WHERE id = ?").run(id);
-    notify(id);
-    queue = queue.then(() => analyze(db, home, id, notify));
-  };
+  const pipelines = new Pipelines({ db, home, notify });
+  const questions = new Questions({ db, home, notify, pipelines });
+  const roundsCache = new Map();
+
   // resume what a previous server process did not finish
-  for (const { id } of db.prepare("SELECT id FROM review WHERE status IN ('queued', 'running')").all()) enqueue(id);
+  for (const r of db.prepare("SELECT id FROM review WHERE status IN ('queued', 'running')").all()) {
+    const last = db.prepare('SELECT pipeline FROM pipeline_run WHERE review_id = ? ORDER BY id DESC LIMIT 1').get(r.id);
+    db.prepare("UPDATE pipeline_run SET status = 'cancelled' WHERE review_id = ? AND status = 'running'").run(r.id);
+    db.prepare("UPDATE stage_run SET status = 'cancelled' WHERE review_id = ? AND status IN ('pending', 'running')").run(r.id);
+    const [pipeline, only] = (last?.pipeline ?? 'full').split(':');
+    pipelines.enqueue(r.id, { pipeline, only: only ?? null });
+  }
+
+  const reviewOr404 = (id) => need(loadReview(db, id), 'no such review');
 
   const routes = {
+    'GET /api/config': () => {
+      const config = loadConfig(home);
+      return { pipelines: Object.keys(loadPipelines(config)), stages: Object.entries(STAGES).map(([name, s]) => ({ name, n: s.n, agent: s.agent })) };
+    },
     'GET /api/reviews': () => db.prepare(`SELECT ${SUMMARY} FROM review ORDER BY updated_at DESC, id DESC`).all(),
+
+    // init and update: create the review if it is new, then run the pipeline
     'POST /api/reviews': (_, body) => {
       const { key, source } = parseSource(body);
-      db.prepare("INSERT INTO review (key, source, status, updated_at) VALUES (?, ?, 'queued', datetime('now')) ON CONFLICT (key) DO NOTHING").run(key, JSON.stringify(source));
+      db.prepare("INSERT INTO review (key, source, status, updated_at) VALUES (?, ?, 'new', ?) ON CONFLICT (key) DO NOTHING").run(key, JSON.stringify(source), now());
       const { id, status } = db.prepare('SELECT id, status FROM review WHERE key = ?').get(key);
-      if (status !== 'running') enqueue(id);
+      if (!['running', 'queued'].includes(status)) pipelines.enqueue(id, { pipeline: body.pipeline ?? 'full' });
       return { id };
     },
     'GET /api/reviews/:id': ({ id }) => {
-      const review = db.prepare(`SELECT ${SUMMARY}, source, commits FROM review WHERE id = ?`).get(id);
-      if (!review) throw new HttpError(404, 'no such review');
-      const { commits, source, ...rest } = review;
-      const files = db.prepare('SELECT path, old_path AS oldPath, status, additions, deletions, is_binary AS isBinary FROM file WHERE review_id = ? ORDER BY path').all(id);
-      return { review: { ...rest, source: JSON.parse(source) }, commits: JSON.parse(commits ?? '[]'), files };
+      const { review, files } = reviewOr404(id);
+      const run = db.prepare('SELECT * FROM pipeline_run WHERE review_id = ? ORDER BY id DESC LIMIT 1').get(id);
+      return {
+        review: { id: review.id, key: review.key, status: review.status, progress: review.progress, error: review.error, title: review.title, base: review.base, head: review.head, source: review.source, updated_at: review.updated_at },
+        github: review.github && { pr: review.github.pr, viewer: review.github.viewer, issues: review.github.issues, threads: review.github.threads, reviews: review.github.reviews, forcePushes: review.github.forcePushes },
+        extra: review.extra,
+        commits: review.commits,
+        files: files.map((f) => ({ ...f, hunks: f.hunks.map(hunkView) })),
+        viewed: db.prepare('SELECT hash FROM viewed WHERE review_key = ?').all(review.key).map((r) => r.hash),
+        drafts: db.prepare('SELECT * FROM draft WHERE review_id = ? ORDER BY id').all(id),
+        threads: db.prepare('SELECT id FROM thread WHERE review_id = ? ORDER BY id').all(id).map((t) => questions.thread(t.id)),
+        run: run && { ...run, stages: db.prepare('SELECT id, stage, status, backend, model, calls, tokens_in, tokens_out, cost_usd, started_at, finished_at, error FROM stage_run WHERE run_id = ? ORDER BY id').all(run.id) },
+      };
+    },
+    'DELETE /api/reviews/:id': async ({ id }) => {
+      pipelines.cancel(id);
+      const w = db.prepare('SELECT * FROM worktree WHERE review_id = ?').get(id);
+      if (w) await removeWorktree(db, w);
+      db.prepare('DELETE FROM review WHERE id = ?').run(id);
+      return {};
+    },
+    'GET /api/reviews/:id/results': ({ id }) => {
+      const { provenance, collect, ...rest } = latestOutputs(db, id);
+      return rest;
     },
     'GET /api/reviews/:id/file': async ({ id }, _, query) => {
-      const file = db.prepare('SELECT f.*, r.repo_dir, r.base, r.head FROM file f JOIN review r ON r.id = f.review_id WHERE review_id = ? AND path = ?').get(id, query.get('path'));
-      if (!file) throw new HttpError(404, 'no such file');
-      const git = gitIn(file.repo_dir);
+      const { review, files } = reviewOr404(id);
+      const f = need(files.find((x) => x.path === query.get('path')), 'no such file');
+      const git = gitIn(review.repo_dir);
       const show = (rev, path) => git('show', `${rev}:${path}`);
       return {
-        path: file.path, oldPath: file.old_path, status: file.status,
-        old: file.status === 'A' || file.is_binary ? '' : await show(file.base, file.old_path ?? file.path),
-        new: file.status === 'D' || file.is_binary ? '' : await show(file.head, file.path),
-        provenance: JSON.parse(file.provenance),
+        path: f.path, oldPath: f.oldPath, status: f.status, binary: f.binary,
+        old: f.status === 'A' || f.binary ? '' : await show(review.base, f.oldPath ?? f.path),
+        new: f.status === 'D' || f.binary ? '' : await show(review.head, f.path),
+        provenance: latestOutputs(db, id).provenance?.[f.path] ?? { additions: [], deletions: [] },
       };
+    },
+    // any file of the repository at the head or the base, for the full-file viewer
+    'GET /api/reviews/:id/source': async ({ id }, _, query) => {
+      const { review } = reviewOr404(id);
+      const rev = query.get('rev') === 'base' ? review.base : review.head;
+      const path = query.get('path') ?? '';
+      if (!path || path.includes('..')) throw new HttpError(400, 'bad path');
+      const content = await gitIn(review.repo_dir)('show', `${rev}:${path}`).catch(() => null);
+      return { path, rev, content: need(content, `no such file at ${rev.slice(0, 10)}: ${path}`) };
+    },
+
+    'POST /api/reviews/:id/run': ({ id }, body) => {
+      reviewOr404(id);
+      pipelines.enqueue(id, { pipeline: body.pipeline ?? 'full', force: !!body.force });
+      return {};
+    },
+    'POST /api/reviews/:id/stages/:stage': ({ id, stage }, body) => {
+      reviewOr404(id);
+      if (!STAGES[stage]) throw new HttpError(404, 'no such stage');
+      pipelines.enqueue(id, { pipeline: body.pipeline ?? 'full', only: stage, force: body.force !== false });
+      return {};
+    },
+    'POST /api/reviews/:id/cancel': ({ id }) => {
+      pipelines.cancel(id);
+      return {};
+    },
+    'GET /api/stage-runs/:id': ({ id }) => {
+      const r = need(db.prepare('SELECT * FROM stage_run WHERE id = ?').get(id));
+      const events = r.events_path && existsSync(r.events_path) ? readFileSync(r.events_path, 'utf8').split('\n').filter(Boolean).slice(-400) : [];
+      return { ...r, output: json(r.output), trace: json(r.trace), events };
+    },
+
+    'POST /api/reviews/:id/viewed': ({ id }, body) => {
+      const { review } = reviewOr404(id);
+      if (body.viewed) db.prepare('INSERT OR IGNORE INTO viewed VALUES (?, ?)').run(review.key, String(body.hash));
+      else db.prepare('DELETE FROM viewed WHERE review_key = ? AND hash = ?').run(review.key, String(body.hash));
+      return {};
+    },
+
+    'GET /api/reviews/:id/rounds': async ({ id }, _, query) => {
+      const { review } = reviewOr404(id);
+      const old = query.get('since') || lastReviewedHead(review.github);
+      if (!old) return { none: true, reason: review.github ? `${review.github.viewer} did not review this PR yet.` : 'A local review has no GitHub reviews.' };
+      const key = `${review.repo_dir}:${old}:${review.head}`;
+      if (!roundsCache.has(key)) {
+        roundsCache.set(key, (async () => {
+          if (review.source.number) await ensureCommit(review.repo_dir, old);
+          const res = await sinceReview(gitIn(review.repo_dir), review.base_ref, old, review.head);
+          return { ...res, answered: answeredThreads(review.github, res.files) };
+        })().catch((err) => { roundsCache.delete(key); throw err; }));
+      }
+      return roundsCache.get(key);
+    },
+    'GET /api/reviews/:id/rangediff': async ({ id }, _, query) => {
+      const { review } = reviewOr404(id);
+      const [before, after] = [query.get('before'), query.get('after')];
+      if (!/^[0-9a-f]{40}$/.test(before ?? '') || !/^[0-9a-f]{40}$/.test(after ?? '')) throw new HttpError(400, 'expected before and after SHAs');
+      if (review.source.number) for (const sha of [before, after]) await ensureCommit(review.repo_dir, sha);
+      return { text: await rangeDiff(gitIn(review.repo_dir), review.base_ref, before, after) };
+    },
+
+    'POST /api/reviews/:id/drafts': ({ id }, body) => {
+      reviewOr404(id);
+      const { path, side, start, end, text } = body;
+      if (typeof path !== 'string' || !['additions', 'deletions'].includes(side) || !(start >= 1) || !(end >= start) || !String(text ?? '').trim()) throw new HttpError(400, 'expected {path, side, start, end, text}');
+      const did = Number(db.prepare('INSERT INTO draft (review_id, path, side, start_line, end_line, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, path, side, start, end, String(text).trim(), now()).lastInsertRowid);
+      return db.prepare('SELECT * FROM draft WHERE id = ?').get(did);
+    },
+    'PUT /api/drafts/:id': ({ id }, body) => {
+      need(db.prepare('SELECT id FROM draft WHERE id = ? AND exported_at IS NULL').get(id), 'no such draft, or it is exported');
+      db.prepare('UPDATE draft SET body = ? WHERE id = ?').run(String(body.text ?? '').trim(), id);
+      return db.prepare('SELECT * FROM draft WHERE id = ?').get(id);
+    },
+    'DELETE /api/drafts/:id': ({ id }) => {
+      db.prepare('DELETE FROM draft WHERE id = ?').run(id);
+      return {};
+    },
+    'POST /api/reviews/:id/export': async ({ id }) => {
+      const { review, files } = reviewOr404(id);
+      return exportDrafts(db, loadConfig(home), review, files);
+    },
+
+    'POST /api/reviews/:id/threads': ({ id }, body) => {
+      reviewOr404(id);
+      const question = String(body.question ?? '').trim();
+      if (!question) throw new HttpError(400, 'expected a question');
+      const ranges = Array.isArray(body.ranges) ? body.ranges.filter((r) => typeof r.path === 'string' && ['additions', 'deletions'].includes(r.side) && r.start >= 1 && r.end >= r.start) : [];
+      if (!ranges.length && !body.finding) throw new HttpError(400, 'expected {ranges} or {finding}');
+      const tid = questions.start(id, body.finding ? { finding: String(body.finding) } : { ranges }, question);
+      return questions.thread(tid);
+    },
+    'POST /api/threads/:id': ({ id }, body) => {
+      need(questions.thread(id), 'no such thread');
+      const question = String(body.question ?? '').trim();
+      if (!question) throw new HttpError(400, 'expected a question');
+      questions.ask(id, question);
+      return questions.thread(id);
+    },
+    'DELETE /api/threads/:id': ({ id }) => {
+      db.prepare('DELETE FROM thread WHERE id = ?').run(id);
+      return {};
     },
   };
 
-  const match = (method, pathname) => {
-    for (const [route, handler] of Object.entries(routes)) {
-      const [m, pattern] = route.split(' ');
-      const found = new RegExp(`^${pattern.replace(/:(\w+)/g, '(?<$1>\\d+)')}$`).exec(pathname);
-      if (m === method && found) return { handler, params: found.groups ?? {} };
-    }
-    return null;
-  };
+  const compiled = Object.entries(routes).map(([route, handler]) => {
+    const [method, pattern] = route.split(' ');
+    const re = new RegExp(`^${pattern.replace(/:(\w+)/g, (_, name) => `(?<${name}>${name === 'stage' ? '[a-z]+' : '\\d+'})`)}$`);
+    return { method, re, handler };
+  });
 
   const server = createServer(async (req, res) => {
     const origin = `http://127.0.0.1:${server.address().port}`;
     const url = new URL(req.url, origin);
-    const json = (status, value) => {
+    const send = (status, value) => {
       res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(value));
     };
     try {
       // only pages that this server served can use it
       const hosts = [`127.0.0.1:${server.address().port}`, `localhost:${server.address().port}`];
-      if (!hosts.includes(req.headers.host) || (req.headers.origin && !hosts.some((h) => req.headers.origin === `http://${h}`))) {
-        throw new HttpError(403, 'forbidden');
-      }
-      if (req.method === 'GET' && url.pathname === '/') {
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-        return res.end(readFileSync(join(ROOT, 'ui', 'index.html')));
+      if (!hosts.includes(req.headers.host) || (req.headers.origin && !hosts.some((h) => req.headers.origin === `http://${h}`))) throw new HttpError(403, 'forbidden');
+      if (req.method === 'GET' && (url.pathname === '/' || UI.has(url.pathname.slice(1)))) {
+        const name = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+        const type = name.endsWith('.html') ? 'text/html' : name.endsWith('.css') ? 'text/css' : 'text/javascript';
+        res.writeHead(200, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-cache' });
+        return res.end(readFileSync(join(APP, 'ui', name)));
       }
       if (req.method === 'GET' && VENDOR.has(url.pathname)) {
-        const buf = readFileSync(join(ROOT, 'vendor', VENDOR.get(url.pathname)));
+        const buf = readFileSync(join(APP, 'vendor', VENDOR.get(url.pathname)));
         res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'max-age=86400' });
         return res.end(VENDOR.get(url.pathname).endsWith('.gz') ? gunzipSync(buf) : buf);
       }
@@ -121,29 +259,36 @@ export async function startServer({ home, port }) {
         clients.add(res);
         return req.on('close', () => clients.delete(res));
       }
-      const found = match(req.method, url.pathname);
+      let found = null;
+      for (const r of compiled) {
+        const m = r.method === req.method && r.re.exec(url.pathname);
+        if (m) { found = { handler: r.handler, params: Object.fromEntries(Object.entries(m.groups ?? {}).map(([k, v]) => [k, k === 'stage' ? v : +v])) }; break; }
+      }
       if (!found) throw new HttpError(404, 'not found');
       let body = {};
-      if (req.method === 'POST') {
+      if (['POST', 'PUT'].includes(req.method)) {
         if (!(req.headers['content-type'] ?? '').startsWith('application/json')) throw new HttpError(415, 'expected application/json');
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
-        body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        const text = Buffer.concat(chunks).toString('utf8');
+        try { body = text ? JSON.parse(text) : {}; } catch { throw new HttpError(400, 'bad JSON'); }
       }
-      json(200, await found.handler(found.params, body, url.searchParams));
+      send(200, await found.handler(found.params, body, url.searchParams));
     } catch (err) {
-      json(err.status ?? 500, { error: err.message });
+      send(err.status ?? 500, { error: err.message });
     }
   });
 
   await new Promise((ok, fail) => server.once('error', fail).listen(port, '127.0.0.1', ok));
   return {
     port: server.address().port,
+    pipelines,
     close: async () => {
       for (const res of clients) res.end();
       server.closeAllConnections();
       await new Promise((ok) => server.close(ok));
-      await queue;
+      for (const id of pipelines.controllers.keys()) pipelines.cancel(id);
+      await pipelines.queue;
       db.close();
     },
   };

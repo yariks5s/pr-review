@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>prreview</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#fff, #0d0d0d);
+    --panel: light-dark(#f7f7f8, #151517);
+    --line: light-dark(#e2e2e5, #2a2a2e);
+    --fg: light-dark(#18181b, #ececf0);
+    --muted: light-dark(#6b6b76, #9a9aa6);
+    --accent: light-dark(#0969da, #4c9aff);
+    --add: light-dark(#1a7f37, #4ac26b);
+    --del: light-dark(#cf222e, #f47067);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--fg); font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  header { flex: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+  header .brand { font-weight: 700; color: var(--fg); }
+  header .title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  button, input { font: inherit; color: inherit; }
+  button { padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .status { padding: 1px 8px; border-radius: 10px; font-size: 12px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .status.done { color: var(--add); }
+  .status.failed { color: var(--del); }
+  .status.running, .status.queued { color: var(--accent); }
+  main { flex: 1 1 auto; min-height: 0; display: flex; }
+  [hidden] { display: none !important; }
+
+  #start { flex: 1 1 auto; overflow: auto; padding: 32px 16px; }
+  #start .inner { max-width: 900px; margin: 0 auto; }
+  #start form { display: flex; gap: 8px; margin: 12px 0 28px; }
+  #start input { flex: 1 1 auto; min-width: 0; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; }
+  .error { color: var(--del); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .muted { color: var(--muted); }
+
+  #files, #side { flex: 0 0 auto; overflow: auto; background: var(--panel); }
+  #files { width: 280px; border-right: 1px solid var(--line); padding: 6px 0; }
+  #side { width: 360px; border-left: 1px solid var(--line); }
+  #diff { flex: 1 1 auto; min-width: 0; overflow: auto; }
+  .file { display: flex; gap: 6px; padding: 3px 12px; cursor: pointer; white-space: nowrap; }
+  .file:hover { background: light-dark(#ececf0, #202024); }
+  .file.open { background: light-dark(#dfe9f7, #1b2a3f); }
+  .file .name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
+  .file .st { width: 12px; font-weight: 700; }
+  .st.A, .plus { color: var(--add); }
+  .st.D, .minus { color: var(--del); }
+  .st.R, .st.M { color: var(--muted); }
+  #side h3 { margin: 0; padding: 10px 12px 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  #line { margin: 0 12px 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); min-height: 92px; }
+  #line .subject { font-weight: 600; overflow-wrap: anywhere; }
+  #line pre { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; color: var(--muted); max-height: 240px; overflow: auto; }
+  .commit { display: flex; gap: 8px; padding: 4px 12px; align-items: baseline; }
+  .commit.hot { background: light-dark(#dfe9f7, #1b2a3f); }
+  .commit .subject { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .commit.merge .subject { color: var(--muted); font-style: italic; }
+  .dot { flex: 0 0 auto; width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  #tip { position: fixed; z-index: 10; pointer-events: none; max-width: 520px; padding: 3px 8px; border-radius: 6px; background: var(--fg); color: var(--bg); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #empty { padding: 40px; color: var(--muted); text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="#/">prreview</a>
+  <span class="title" id="title"></span>
+  <span class="status" id="status" hidden></span>
+  <a id="gh" target="_blank" rel="noopener" hidden>GitHub</a>
+  <button id="style" hidden>Unified view</button>
+</header>
+<main>
+  <section id="start" hidden>
+    <div class="inner">
+      <form id="form">
+        <input id="url" placeholder="https://github.com/owner/repo/pull/123" autocomplete="off">
+        <button class="primary">Start review</button>
+      </form>
+      <div class="error" id="form-error"></div>
+      <table><thead><tr><th>Pull request</th><th>Status</th><th>Updated</th></tr></thead><tbody id="list"></tbody></table>
+    </div>
+  </section>
+  <nav id="files" hidden></nav>
+  <section id="diff" hidden><div id="empty"></div></section>
+  <aside id="side" hidden>
+    <h3>Line</h3>
+    <div id="line"></div>
+    <h3>Commits</h3>
+    <div id="commits"></div>
+  </aside>
+</main>
+<div id="tip" hidden></div>
+
+<script type="module">
+import { CodeView, parseDiffFromFile } from '/vendor/pierre-diffs.mjs';
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+const api = async (path, options) => {
+  const res = await fetch(path, options);
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error);
+  return body;
+};
+const color = (i) => `hsl(${(i * 137.5) % 360} 65% 50%)`;
+const statusText = (r) => (r.status === 'running' && r.progress ? r.progress : r.status);
+
+let state = { id: null, review: null, commits: [], files: [], path: null, file: null, pinned: null };
+let diffStyle = localStorage.getItem('diffStyle') ?? 'split';
+let viewer = null;
+
+// start page
+async function showStart() {
+  for (const id of ['files', 'diff', 'side', 'status', 'gh', 'style']) $(id).hidden = true;
+  $('start').hidden = false;
+  $('title').textContent = '';
+  document.title = 'prreview';
+  const rows = await api('/api/reviews');
+  $('list').replaceChildren(...rows.map((r) =>
+    el('tr', {},
+      el('td', {}, el('a', { href: `#/r/${r.id}`, textContent: r.title ?? r.key }), el('div', { className: 'muted mono', textContent: r.key }),
+        r.error ? el('div', { className: 'error', textContent: r.error }) : ''),
+      el('td', {}, el('span', { className: `status ${r.status}`, textContent: statusText(r) })),
+      el('td', { className: 'muted', textContent: r.updated_at }))));
+}
+
+$('form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('form-error').textContent = '';
+  try {
+    const { id } = await api('/api/reviews', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: $('url').value.trim() }) });
+    location.hash = `#/r/${id}`;
+  } catch (err) {
+    $('form-error').textContent = err.message;
+  }
+});
+
+// review page
+function renderHeader() {
+  const r = state.review;
+  $('title').textContent = r.title ?? r.key;
+  document.title = `${r.title ?? r.key} · prreview`;
+  Object.assign($('status'), { hidden: false, className: `status ${r.status}`, textContent: statusText(r), title: r.error ?? '' });
+  const s = r.source;
+  $('gh').hidden = !s.number;
+  if (s.number) $('gh').href = `https://github.com/${s.owner}/${s.repo}/pull/${s.number}`;
+}
+
+async function showReview(id, path) {
+  $('start').hidden = true;
+  for (const name of ['files', 'diff', 'side', 'style']) $(name).hidden = false;
+  if (state.id !== id || state.review?.status !== 'done') {
+    const data = await api(`/api/reviews/${id}`);
+    state = { ...state, id, ...data, path: null, file: null, pinned: null };
+    state.commitIndex = new Map(state.commits.map((c, i) => [c.sha, i]));
+    renderFiles();
+    renderCommits();
+    showLine(null);
+  }
+  renderHeader();
+  if (state.review.status !== 'done') {
+    setEmpty(state.review.status === 'failed' ? state.review.error : `Analysis: ${statusText(state.review)}…`);
+  } else if (path && path !== state.path) {
+    await openFile(path);
+  } else if (!path && state.files.length) {
+    location.replace(`#/r/${id}/${encodeURIComponent(state.files[0].path)}`);
+  } else if (!state.files.length) {
+    setEmpty('The pull request has no changed files.');
+  }
+}
+
+function setEmpty(text) {
+  viewer?.cleanUp();
+  viewer = null;
+  $('diff').replaceChildren(el('div', { id: 'empty', textContent: text }));
+}
+
+function renderFiles() {
+  $('files').replaceChildren(...state.files.map((f) =>
+    el('a', { className: 'file', href: `#/r/${state.id}/${encodeURIComponent(f.path)}`, title: f.oldPath ? `${f.oldPath} → ${f.path}` : f.path },
+      el('span', { className: `st ${f.status}`, textContent: f.status }),
+      el('span', { className: 'name mono', textContent: f.path }),
+      el('span', { className: 'plus mono', textContent: `+${f.additions}` }),
+      el('span', { className: 'minus mono', textContent: `−${f.deletions}` }))));
+}
+
+function renderCommits() {
+  $('commits').replaceChildren(...state.commits.map((c, i) =>
+    el('div', { className: `commit${c.baseMerge ? ' merge' : ''}`, id: `c-${c.sha}`, title: c.baseMerge ? 'merge of the base branch: only conflict resolutions belong to it' : '' },
+      el('span', { className: 'dot', style: `background:${color(i)}` }),
+      el('span', { className: 'mono muted', textContent: c.sha.slice(0, 8) }),
+      el('span', { className: 'subject', textContent: c.subject }))));
+}
+
+// line -> sha lookup from [[start, end, sha]]
+const lookup = (ranges) => {
+  const map = new Map();
+  for (const [start, end, sha] of ranges) for (let l = start; l <= end; l++) map.set(l, sha);
+  return map;
+};
+
+// a color stripe of the commit on each changed line
+function stripes(provenance) {
+  const rules = [];
+  for (const [side, type] of [['additions', 'addition'], ['deletions', 'deletion']]) {
+    for (const [start, end, sha] of provenance[side]) {
+      const lines = Array.from({ length: end - start + 1 }, (_, i) => `[data-line="${start + i}"][data-line-type$="${type}"]`);
+      rules.push(`${lines.join(',')}{box-shadow:inset 3px 0 0 ${color(state.commitIndex.get(sha))}}`);
+    }
+  }
+  return rules.join('\n');
+}
+
+async function openFile(path) {
+  state.path = path;
+  state.pinned = null;
+  for (const a of $('files').children) a.classList.toggle('open', a.getAttribute('href').endsWith('/' + encodeURIComponent(path)));
+  const f = await api(`/api/reviews/${state.id}/file?path=${encodeURIComponent(path)}`);
+  if (state.path !== path) return;
+  state.file = { ...f, additions: lookup(f.provenance.additions), deletions: lookup(f.provenance.deletions) };
+  renderDiff();
+}
+
+function renderDiff() {
+  const f = state.file;
+  if (!f) return;
+  viewer?.cleanUp();
+  $('diff').replaceChildren();
+  viewer = new CodeView({
+    theme: { dark: 'pierre-dark', light: 'pierre-light' },
+    stickyHeaders: true,
+    diffStyle,
+    layout: { paddingTop: 8, paddingBottom: 120, gap: 10 },
+    lineHoverHighlight: 'both',
+    enableLineSelection: true,
+    unsafeCSS: stripes(f.provenance),
+    onLineEnter(line) { hover(line); },
+    onLineLeave() { $('tip').hidden = true; if (!state.pinned) showLine(null); else showLine(state.pinned); },
+    onLineClick(line) { state.pinned = commitOf(line); showLine(state.pinned); },
+  });
+  viewer.setup($('diff'));
+  viewer.setItems([{ id: f.path, type: 'diff', fileDiff: parseDiffFromFile({ name: f.oldPath ?? f.path, contents: f.old }, { name: f.path, contents: f.new }), annotations: [], version: 0 }]);
+}
+
+// the commit of a diff line, or a text that says why there is none
+function commitOf(line) {
+  const side = line.annotationSide === 'deletions' ? 'deletions' : 'additions';
+  const sha = state.file[side].get(line.lineNumber);
+  if (sha) return { sha, side, lineNumber: line.lineNumber };
+  const changed = line.lineType?.includes('addition') || line.lineType?.includes('deletion');
+  return { sha: null, side, lineNumber: line.lineNumber, note: changed ? 'No commit found for this line.' : 'The pull request does not change this line.' };
+}
+
+function hover(line) {
+  const info = commitOf(line);
+  showLine(info);
+  const commit = state.commits[state.commitIndex.get(info.sha)];
+  const tip = $('tip');
+  tip.hidden = !commit;
+  if (commit) {
+    const rect = line.lineElement.getBoundingClientRect();
+    tip.textContent = `${commit.sha.slice(0, 8)} ${commit.subject}`;
+    tip.style.left = `${Math.max(rect.left + 80, 8)}px`;
+    tip.style.top = `${rect.bottom + 2}px`;
+  }
+}
+
+function showLine(info) {
+  for (const node of $('commits').children) node.classList.remove('hot');
+  const box = $('line');
+  if (!info) return box.replaceChildren(el('div', { className: 'muted', textContent: 'Point at a line to see the commit that added or deleted it. Click a line to pin it.' }));
+  const i = state.commitIndex.get(info.sha);
+  const c = state.commits[i];
+  if (!c) return box.replaceChildren(el('div', { className: 'muted', textContent: info.note }));
+  $(`c-${c.sha}`).classList.add('hot');
+  $(`c-${c.sha}`).scrollIntoView({ block: 'nearest' });
+  box.replaceChildren(
+    el('div', { className: 'muted', textContent: `Line ${info.lineNumber} ${info.side === 'deletions' ? 'deleted' : 'added'} by` }),
+    el('div', { className: 'subject' }, el('span', { className: 'dot', style: `background:${color(i)};margin-right:6px` }), c.subject),
+    el('div', { className: 'muted mono', textContent: `${c.sha.slice(0, 12)} · ${c.author} · ${c.date.slice(0, 10)}${c.baseMerge ? ' · merge of the base branch' : ''}` }),
+    c.body ? el('pre', { textContent: c.body }) : '');
+}
+
+$('style').addEventListener('click', () => {
+  diffStyle = diffStyle === 'split' ? 'unified' : 'split';
+  localStorage.setItem('diffStyle', diffStyle);
+  $('style').textContent = diffStyle === 'split' ? 'Unified view' : 'Split view';
+  renderDiff();
+});
+$('style').textContent = diffStyle === 'split' ? 'Unified view' : 'Split view';
+
+// routing and live status
+function route() {
+  const m = /^#\/r\/(\d+)(?:\/(.+))?$/.exec(location.hash);
+  const done = m ? showReview(+m[1], m[2] && decodeURIComponent(m[2])) : showStart();
+  done.catch((err) => setEmpty(err.message));
+}
+window.addEventListener('hashchange', route);
+new EventSource('/api/events').onmessage = (e) => {
+  const r = JSON.parse(e.data);
+  if (!$('start').hidden) showStart();
+  else if (r.id === state.id) {
+    const finished = r.status === 'done' && state.review.status !== 'done';
+    state.review = { ...state.review, ...r };
+    if (finished) { state.id = null; route(); } else showReview(state.id, state.path);
+  }
+};
+route();
+</script>
+</body>
+</html>

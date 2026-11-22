@@ -340,7 +340,8 @@ export function askDialog({ file = null } = {}) {
       radio('pr', 'The whole PR and the code base')),
     chips, text,
     h('div', { className: 'row', style: 'justify-content:flex-end;margin-top:8px' }, h('span', { className: 'muted grow', style: 'font-size:12px' }, 'Ctrl+Enter to ask'), h('button', { className: 'primary', onclick: send }, 'Ask'))));
-  p.onclick = (e) => e.target === p && close();
+  // a click on the backdrop closes; a handler that returns false would cancel the clicks on the radio labels
+  p.onclick = (e) => { if (e.target === p) close(); };
   p.hidden = false;
   drawChips();
   text.focus();

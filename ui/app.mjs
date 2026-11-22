@@ -217,7 +217,7 @@ export function onSelect(range) {
 // start page
 async function showStart() {
   $('tabs').hidden = true;
-  for (const id of ['status', 'gh', 'style', 'export', 'again', 'ask']) $(id).hidden = true;
+  for (const id of ['status', 'gh', 'style', 'export', 'again', 'ask', 'share']) $(id).hidden = true;
   $('title').textContent = '';
   document.title = 'prreview';
   const rows = await api('GET', '/api/reviews');
@@ -262,6 +262,7 @@ function renderHeader() {
   $('gh').hidden = !r.source.number;
   if (r.source.number) $('gh').href = `https://github.com/${r.source.owner}/${r.source.repo}/pull/${r.source.number}`;
   $('ask').hidden = false;
+  $('share').hidden = !r.head;
   const busy = ['running', 'queued'].includes(r.status);
   Object.assign($('again'), { hidden: false, textContent: busy ? 'Cancel analysis' : 'Analyze again', className: `small${busy ? '' : ' primary'}`, title: busy ? 'Stop the running analysis' : 'Get the newest commits and run the pipeline again. Unchanged stages come from the cache.' });
   const drafts = S.data.drafts.filter((d) => !d.exported_at).length;
@@ -347,6 +348,47 @@ export function askDialog({ file = null } = {}) {
   text.focus();
 }
 
+// share: an HTML report, a Markdown summary or the data; nothing leaves the machine until the reviewer sends it
+export function shareDialog() {
+  if (!S.id) return;
+  const p = $('palette');
+  const close = () => { p.hidden = true; p.replaceChildren(); };
+  const threads = h('input', { type: 'checkbox', checked: true });
+  const diff = h('input', { type: 'checkbox', checked: true });
+  const url = (ext, download) => `/api/reviews/${S.id}/report.${ext}?threads=${threads.checked ? 1 : 0}&diff=${diff.checked ? 1 : 0}${download ? '&download=1' : ''}`;
+  const out = h('div');
+  const copyMarkdown = async () => {
+    const text = await (await fetch(url('md'))).text();
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('The Markdown summary is in the clipboard.');
+    } catch {
+      // the clipboard needs a secure page; then the text is shown to copy by hand
+      const area = h('textarea', { value: text, style: 'min-height:200px;font-family:monospace;font-size:12px', onkeydown: (e) => e.stopPropagation() });
+      out.replaceChildren(h('div', { className: 'muted', style: 'margin:8px 0 4px' }, 'Copy the text:'), area);
+      area.select();
+    }
+  };
+  const action = (label, note, onclick) => h('div', { className: 'row', style: 'padding:6px 0;border-top:1px solid var(--line)' },
+    h('div', { className: 'grow' }, h('b', {}, label), h('div', { className: 'muted', style: 'font-size:12px' }, note)), onclick);
+  const linkButton = (text, href, attrs = {}) => h('a', { href, ...attrs }, h('button', { className: 'small' }, text));
+  p.replaceChildren(h('div', { className: 'box', style: 'padding:12px' },
+    h('div', { className: 'row', style: 'margin-bottom:8px' }, h('b', { className: 'grow' }, 'Share the analysis'), h('button', { className: 'small', onclick: close }, 'Close')),
+    h('div', { className: 'row', style: 'gap:16px;margin-bottom:8px' },
+      h('label', { className: 'row', style: 'gap:6px;cursor:pointer' }, threads, 'Questions and answers'),
+      h('label', { className: 'row', style: 'gap:6px;cursor:pointer' }, diff, 'The diff of each file')),
+    action('HTML report', 'One file with no external parts. Anyone can open it in a browser.',
+      h('span', { className: 'row' }, h('button', { className: 'small', onclick: () => window.open(url('html'), '_blank', 'noopener') }, 'Open'), h('button', { className: 'small primary', onclick: () => (location.href = url('html', true)) }, 'Download'))),
+    action('Markdown summary', 'The goal, the bugs, the risks and the questions, for a PR comment, Slack or an issue.',
+      h('span', { className: 'row' }, h('button', { className: 'small', onclick: copyMarkdown }, 'Copy'), h('button', { className: 'small', onclick: () => (location.href = url('md', true)) }, 'Download'))),
+    action('Data (JSON)', 'All the stage outputs, the commits, the files and the threads.',
+      h('button', { className: 'small', onclick: () => (location.href = url('json', true)) }, 'Download')),
+    out,
+    h('div', { className: 'muted', style: 'font-size:12px;margin-top:8px' }, 'The files hold the code of the PR and the AI answers. prreview does not send them anywhere: you choose where they go.')));
+  p.onclick = (e) => { if (e.target === p) close(); };
+  p.hidden = false;
+}
+
 // quick open (Ctrl+P): any file of the repository at the PR head
 export function quickOpen() {
   if (!S.id) return;
@@ -396,7 +438,7 @@ export function quickOpen() {
   input.focus();
 }
 
-export const app = { S, h, $, api, badge, short, toast, md, go, link, fileData, index, openSource, threadNode, onSelect, showPopover, reload, quickOpen, askDialog };
+export const app = { S, h, $, api, badge, short, toast, md, go, link, fileData, index, openSource, threadNode, onSelect, showPopover, reload, quickOpen, askDialog, shareDialog };
 
 // live updates
 let pending = null;
@@ -466,6 +508,7 @@ addEventListener('mousedown', (e) => {
   const path = e.composedPath();
   if (!$('popover').hidden && !path.includes($('popover')) && !path.some((n) => n.classList?.contains('diffhost'))) $('popover').hidden = true;
 });
+$('share').addEventListener('click', () => shareDialog());
 $('ask').addEventListener('click', () => askDialog({ file: S.tab === 'files' ? S.args[0] ?? S.data?.files[0]?.path ?? null : null }));
 $('again').addEventListener('click', async () => {
   const busy = ['running', 'queued'].includes(S.data.review.status);

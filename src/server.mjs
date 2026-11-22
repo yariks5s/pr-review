@@ -7,6 +7,7 @@ import { APP, loadConfig, loadPipelines } from './config.mjs';
 import { gitIn, run } from './git.mjs';
 import { latestOutputs, loadReview, Pipelines } from './pipeline.mjs';
 import { QUICK, Questions } from './qa.mjs';
+import { buildReport, reportHtml, reportJson, reportMarkdown, reportName } from './report.mjs';
 import { exportDrafts } from './github.mjs';
 import { answeredThreads, lastReviewedHead, rangeDiff, sinceReview } from './rounds.mjs';
 import { ensureCommit, removeWorktree } from './repo.mjs';
@@ -39,6 +40,10 @@ const need = (value, message = 'not found') => {
 };
 
 const hunkView = ({ lines, ...h }) => h;
+
+// a handler result that is sent as is, not as JSON
+const RAW = Symbol('raw');
+const raw = (body, type, filename) => ({ [RAW]: true, body, type, filename });
 
 export async function startServer({ home, port }) {
   mkdirSync(home, { recursive: true });
@@ -188,6 +193,23 @@ export async function startServer({ home, port }) {
       return { dir, entries: entries.sort((a, b) => order[a.type] - order[b.type] || a.name.localeCompare(b.name)) };
     },
 
+    // the shared forms of the analysis; ?download=1 asks the browser to save the file
+    'GET /api/reviews/:id/report.html': async ({ id }, _, query) => {
+      reviewOr404(id);
+      const rep = await buildReport(db, id, questions);
+      return raw(await reportHtml(rep, { threads: query.get('threads') !== '0', diff: query.get('diff') !== '0' }), 'text/html', query.get('download') && reportName(rep.review, 'html'));
+    },
+    'GET /api/reviews/:id/report.md': async ({ id }, _, query) => {
+      reviewOr404(id);
+      const rep = await buildReport(db, id, questions);
+      return raw(reportMarkdown(rep), 'text/markdown', query.get('download') && reportName(rep.review, 'md'));
+    },
+    'GET /api/reviews/:id/report.json': async ({ id }, _, query) => {
+      reviewOr404(id);
+      const rep = await buildReport(db, id, questions);
+      return raw(JSON.stringify(reportJson(rep), null, 1), 'application/json', query.get('download') && reportName(rep.review, 'json'));
+    },
+
     'POST /api/reviews/:id/run': ({ id }, body) => {
       reviewOr404(id);
       pipelines.enqueue(id, { pipeline: body.pipeline ?? 'full', force: !!body.force });
@@ -287,7 +309,7 @@ export async function startServer({ home, port }) {
 
   const compiled = Object.entries(routes).map(([route, handler]) => {
     const [method, pattern] = route.split(' ');
-    const re = new RegExp(`^${pattern.replace(/:(\w+)/g, (_, name) => `(?<${name}>${name === 'stage' ? '[a-z]+' : '\\d+'})`)}$`);
+    const re = new RegExp(`^${pattern.replace(/\./g, '\\.').replace(/:(\w+)/g, (_, name) => `(?<${name}>${name === 'stage' ? '[a-z]+' : '\\d+'})`)}$`);
     return { method, re, handler };
   });
 
@@ -333,7 +355,17 @@ export async function startServer({ home, port }) {
         const text = Buffer.concat(chunks).toString('utf8');
         try { body = text ? JSON.parse(text) : {}; } catch { throw new HttpError(400, 'bad JSON'); }
       }
-      send(200, await found.handler(found.params, body, url.searchParams));
+      const result = await found.handler(found.params, body, url.searchParams);
+      if (result?.[RAW]) {
+        res.writeHead(200, {
+          'content-type': `${result.type}; charset=utf-8`,
+          // the report holds untrusted text: no scripts, no external resources
+          'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+          ...(result.filename ? { 'content-disposition': `attachment; filename="${result.filename}"` } : {}),
+        });
+        return res.end(result.body);
+      }
+      send(200, result);
     } catch (err) {
       send(err.status ?? 500, { error: err.message });
     }

@@ -220,6 +220,29 @@ test('a question about the whole PR gets the story, the risk and the whole diff'
   assert.equal((await t.api('POST', `/api/reviews/${id}/threads`, { question: 'no anchor' })).status, 400);
 });
 
+test('the analysis can be shared as an HTML report, a Markdown summary and JSON, with all text escaped', async () => {
+  await t.api('POST', `/api/reviews/${id}/threads`, { scope: 'pr', question: 'Is <script>alert(1)</script> safe?' });
+  await t.until(async () => (await t.get(`/api/reviews/${id}`)).threads.every((x) => x.messages.every((m) => m.status !== 'running')));
+  const res = await fetch(`${t.url}/api/reviews/${id}/report.html?download=1`);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /text\/html/);
+  assert.match(res.headers.get('content-disposition'), /attachment; filename="prreview-.*\.html"/);
+  const html = await res.text();
+  for (const part of ['a real bug', 'stub goal', 'change a.txt', 'stub summary of a.txt', 'Item one', 'a3-pr', '@@ -1,9 +1,7 @@', 'Questions and answers']) assert.ok(html.includes(part), part);
+  assert.ok(!html.includes('<script>alert(1)'), 'question text is escaped');
+  assert.ok(html.includes('&lt;script&gt;alert(1)'));
+  assert.ok(!/<script\b/i.test(html), 'the report has no scripts');
+  const lean = await (await fetch(`${t.url}/api/reviews/${id}/report.html?threads=0&diff=0`)).text();
+  assert.ok(!lean.includes('Questions and answers') && !lean.includes('@@ -1,9 +1,7 @@'));
+  const md = await (await fetch(`${t.url}/api/reviews/${id}/report.md`)).text();
+  assert.match(md, /^## prreview analysis/);
+  assert.match(md, /\*\*F1\*\*.*a real bug/);
+  assert.match(md, /`a\.txt:3`/);
+  const data = await (await fetch(`${t.url}/api/reviews/${id}/report.json`)).json();
+  assert.equal(data.results.codex.findings[0].title, 'a real bug');
+  assert.equal(data.review.head, review.review.head);
+});
+
 test('"Ask Codex" resumes the Codex session of the finding', async () => {
   const { body: thread } = await t.api('POST', `/api/reviews/${id}/threads`, { finding: 'F1', question: 'Is it real?' });
   const m = await t.until(async () => {

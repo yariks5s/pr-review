@@ -170,8 +170,8 @@ details.sec > summary .muted { font-weight: 400; }
 /* quick open */
 #palette { position: fixed; inset: 0; z-index: 35; background: rgba(0,0,0,.25); display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; }
 #palette .box { width: min(720px, 94vw); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 40px rgba(0,0,0,.35); overflow: hidden; }
-#palette input:not([type=radio]) { width: 100%; border: none; border-bottom: 1px solid var(--line); border-radius: 0; padding: 10px 14px; font-size: 15px; outline: none; }
-#palette input[type=radio] { margin: 0; }
+#palette input:not([type=radio]):not([type=checkbox]) { width: 100%; border: none; border-bottom: 1px solid var(--line); border-radius: 0; padding: 10px 14px; font-size: 15px; outline: none; }
+#palette input[type=radio], #palette input[type=checkbox] { margin: 0; }
 #palette .results { max-height: 55vh; overflow: auto; }
 #palette .result { display: flex; gap: 6px; align-items: baseline; padding: 5px 12px; cursor: pointer; }
 #palette .result.on, #palette .result:hover { background: var(--accent-bg); }

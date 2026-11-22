@@ -76,6 +76,16 @@ Select lines in a diff to ask a question about them or to write a draft comment.
 
 The "viewed" mark of a hunk stays valid after a new push while the hunk content does not change. The "Export drafts" button in the header makes a pending GitHub review from the drafts. The app never submits a review.
 
+## Share
+
+"Share" in the header of a review makes:
+
+- an HTML report: one file with no scripts and no external parts, with the summary, the bugs and their path through the code, the story, the intent cards, the files with their diffs, the history, the checklist, the blast radius, and the questions and answers;
+- a Markdown summary for a PR comment, Slack or an issue, with links to the lines on GitHub at the PR head;
+- the data as JSON.
+
+prreview does not send these files anywhere. The same files are at `/api/reviews/<id>/report.html`, `report.md` and `report.json` (`?threads=0`, `?diff=0`, `?download=1`).
+
 ## Configuration
 
 All data is in `~/.prreview` (set `PRREVIEW_HOME` to change it). The port is 8791 (set `PRREVIEW_PORT`). The optional `~/.prreview/config.json` changes the defaults in `src/config.mjs`. The server reads it again for each analysis. Examples:

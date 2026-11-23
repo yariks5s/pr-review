@@ -48,15 +48,11 @@ export async function planAnchors(db, git, reviewId, from, to, oldPath) {
     drafts.push({ id: d.id, start: m.start, end: m.end, outdated });
   }
   const threads = [];
-  for (const t of db.prepare('SELECT id, kind, anchor FROM thread WHERE review_id = ?').all(reviewId)) {
+  for (const t of db.prepare("SELECT id, anchor FROM thread WHERE review_id = ? AND kind = 'code'").all(reviewId)) {
     const anchor = json(t.anchor);
-    // the findings are made again at the new head, so a question about one of them is about the old analysis
-    if (t.kind === 'finding') anchor.outdated ??= { head: from.head };
-    else if (anchor.ranges?.length) {
-      const moved = await Promise.all(anchor.ranges.map(async (r) => ({ ...r, ...(await move(r.path, r.side, r.start, r.end)) })));
-      if (moved.some((r) => r.changed)) anchor.outdated ??= { head: from.head, ranges: anchor.ranges };
-      anchor.ranges = moved.map(({ changed, ...r }) => r);
-    } else continue;
+    const moved = await Promise.all(anchor.ranges.map(async (r) => ({ ...r, ...(await move(r.path, r.side, r.start, r.end)) })));
+    if (moved.some((r) => r.changed)) anchor.outdated ??= { head: from.head, ranges: anchor.ranges };
+    anchor.ranges = moved.map(({ changed, ...r }) => r);
     threads.push({ id: t.id, anchor: JSON.stringify(anchor) });
   }
   return { drafts, threads };

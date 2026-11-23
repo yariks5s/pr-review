@@ -10,7 +10,7 @@ import { QUICK, Questions } from './qa.mjs';
 import { buildReport, reportHtml, reportJson, reportMarkdown, reportName } from './report.mjs';
 import { exportDrafts } from './github.mjs';
 import { answeredThreads, lastReviewedHead, rangeDiff, sinceReview } from './rounds.mjs';
-import { ensureCommit, removeWorktree } from './repo.mjs';
+import { ensureCommit, removeWorktree, upstreamHead } from './repo.mjs';
 import { STAGES } from './stages.mjs';
 import { fuzzyFind, matchPaths, parseSource } from './source.mjs';
 import { blameCommits } from './blame.mjs';
@@ -251,17 +251,29 @@ export async function startServer({ home, port }) {
 
     'GET /api/reviews/:id/rounds': async ({ id }, _, query) => {
       const { review } = reviewOr404(id);
-      const old = query.get('since') || lastReviewedHead(review.github);
-      if (!old) return { none: true, reason: review.github ? `${review.github.viewer} did not review this PR yet.` : 'A local review has no GitHub reviews.' };
+      // the heads to compare with: the last GitHub review of the viewer, then the heads of the earlier analyses
+      const reviewed = lastReviewedHead(review.github);
+      const analyzed = db.prepare("SELECT head, MAX(finished_at) AS at FROM pipeline_run WHERE review_id = ? AND status = 'done' AND head IS NOT NULL AND head != ? GROUP BY head ORDER BY MAX(id) DESC").all(id, review.head);
+      const choices = [...(reviewed ? [{ head: reviewed, label: 'my last GitHub review' }] : []), ...analyzed.filter((a) => a.head !== reviewed).map((a) => ({ head: a.head, label: `analysis of ${a.at}` }))];
+      const since = query.get('since');
+      if (since && !/^[0-9a-f]{40}$/.test(since)) throw new HttpError(400, 'expected a commit SHA in since');
+      const old = since || choices[0]?.head;
+      if (!old) return { none: true, reason: `${review.github ? `${review.github.viewer} did not review this PR yet` : 'A local review has no GitHub reviews'}, and there is no earlier analysis of another head.` };
       const key = `${review.repo_dir}:${old}:${review.head}`;
       if (!roundsCache.has(key)) {
         roundsCache.set(key, (async () => {
           if (review.source.number) await ensureCommit(review.repo_dir, old);
           const res = await sinceReview(gitIn(review.repo_dir), review.base_ref, old, review.head);
-          return { ...res, answered: answeredThreads(review.github, res.files) };
+          return { ...res, answered: answeredThreads(review.github, res.files), choices };
         })().catch((err) => { roundsCache.delete(key); throw err; }));
       }
       return roundsCache.get(key);
+    },
+    // a push after the analysis
+    'GET /api/reviews/:id/upstream': async ({ id }) => {
+      const { review } = reviewOr404(id);
+      const head = await upstreamHead(review);
+      return { head, newer: head !== review.head };
     },
     'GET /api/reviews/:id/rangediff': async ({ id }, _, query) => {
       const { review } = reviewOr404(id);
@@ -298,7 +310,7 @@ export async function startServer({ home, port }) {
       const question = String(body.question ?? '').trim();
       if (!question) throw new HttpError(400, 'expected a question');
       const ranges = Array.isArray(body.ranges) ? body.ranges.filter((r) => typeof r.path === 'string' && ['additions', 'deletions'].includes(r.side) && r.start >= 1 && r.end >= r.start) : [];
-      const anchor = body.finding ? { finding: String(body.finding) }
+      const anchor = body.finding ? { finding: String(body.finding), head: outputHeads(db, id).codex ?? null }
         : typeof body.file === 'string' && body.file && !body.file.split('/').includes('..') ? { file: body.file }
         : body.scope === 'pr' ? { scope: 'pr' }
         : ranges.length ? { ranges } : null;

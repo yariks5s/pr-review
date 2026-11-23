@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { APP, loadConfig, loadPipelines } from './config.mjs';
 import { Cancelled, gitIn } from './git.mjs';
 import { json, now } from './db.mjs';
-import { ensureWorktree } from './repo.mjs';
+import { ensureCommit, ensureWorktree } from './repo.mjs';
 import { makeSources } from './evidence.mjs';
 import { runAgent } from './agents.mjs';
 import { writeBundle, writeStageOutput } from './bundle.mjs';
@@ -277,7 +277,10 @@ export class Pipelines {
     const { review: old, files: oldFiles } = loadReview(db, reviewId);
     const from = { base: old.base, head: old.head }, to = { base: data.base, head: data.head };
     const oldPath = (p) => oldFiles.find((f) => f.path === p)?.oldPath ?? p;
-    const anchors = old.head && (from.base !== to.base || from.head !== to.head) ? await planAnchors(db, gitIn(repo.repoDir), reviewId, from, to, oldPath) : null;
+    const moved = old.head && (from.base !== to.base || from.head !== to.head);
+    // a force push can leave the old commits with no ref
+    if (moved && old.source.number) for (const sha of [from.base, from.head]) await ensureCommit(repo.repoDir, sha);
+    const anchors = moved ? await planAnchors(db, gitIn(repo.repoDir), reviewId, from, to, oldPath) : null;
     db.exec('BEGIN');
     try {
       db.prepare('DELETE FROM file WHERE review_id = ?').run(reviewId);

@@ -175,3 +175,8 @@ details.sec > summary .muted { font-weight: 400; }
 #palette .results { max-height: 55vh; overflow: auto; }
 #palette .result { display: flex; gap: 6px; align-items: baseline; padding: 5px 12px; cursor: pointer; }
 #palette .result.on, #palette .result:hover { background: var(--accent-bg); }
+
+/* new commits after the analysis, results of an older head, notes whose code changed */
+#notice { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 5px 14px; font-size: 13px; border-bottom: 1px solid var(--line); background: light-dark(#fff8e1, #2a2410); }
+#notice > div { display: flex; align-items: center; gap: 8px; }
+.outdated { color: light-dark(#9a6700, #d29922); font-size: 12px; margin: 2px 0 4px; }

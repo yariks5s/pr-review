@@ -47,3 +47,12 @@ test('an edit of an outdated draft makes it current', async () => {
   const edited = (await t.get(`/api/reviews/${id}`)).drafts[1];
   assert.equal(edited.outdated, null);
 });
+
+test('"since my review" compares with the head of the last analysis when there is no GitHub review', async () => {
+  const res = await t.get(`/api/reviews/${id}/rounds`);
+  assert.equal(res.oldHead, before1.review.head);
+  assert.deepEqual(res.choices.map((c) => c.head), [before1.review.head]);
+  assert.match(res.choices[0].label, /^analysis of \d{4}-\d\d-\d\d/);
+  assert.deepEqual(res.files.map((f) => f.path), ['a.txt', 'new.txt']);
+  assert.equal((await t.api('GET', `/api/reviews/${id}/rounds?since=--output=x`)).status, 400);
+});

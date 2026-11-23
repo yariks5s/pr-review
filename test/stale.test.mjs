@@ -4,14 +4,15 @@ import { makeFixture } from './fixture.mjs';
 import { startTestServer } from './helpers.mjs';
 
 // a push, then only the collect stage: the other results are still from the old head
-let fx, t, id, old, review, results;
+let fx, t, id, old, review, results, pushed, upstream;
 before(async () => {
   fx = makeFixture();
   t = await startTestServer();
   id = (await t.api('POST', '/api/reviews', { dir: fx.dir, base: 'master', head: 'pr' })).body.id;
   await t.waitDone(id);
   old = await t.get(`/api/reviews/${id}`);
-  fx.push({ 'a.txt': ['top1', 'top2', 'a1-master', 'a2', 'a3-pr', 'a4', 'a5', 'a6', 'a8'] }, 'pr: add top lines');
+  pushed = fx.push({ 'a.txt': ['top1', 'top2', 'a1-master', 'a2', 'a3-pr', 'a4', 'a5', 'a6', 'a8'] }, 'pr: add top lines');
+  upstream = await t.get(`/api/reviews/${id}/upstream`);
   await t.api('POST', `/api/reviews/${id}/stages/collect`, {});
   await t.waitDone(id);
   review = await t.get(`/api/reviews/${id}`);
@@ -37,4 +38,9 @@ test('the review tells the head of each result', () => {
   assert.notEqual(review.review.head, old.review.head);
   assert.equal(review.heads.collect, review.review.head);
   assert.equal(review.heads.units, old.review.head);
+});
+
+test('the app sees a new push before the analysis gets it', async () => {
+  assert.deepEqual(upstream, { head: pushed, newer: true });
+  assert.deepEqual(await t.get(`/api/reviews/${id}/upstream`), { head: pushed, newer: false });
 });

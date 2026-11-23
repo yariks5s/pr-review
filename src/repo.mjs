@@ -22,7 +22,8 @@ async function borrow(dir, reference) {
   if (existsSync(join(common, 'shallow'))) copyFileSync(join(common, 'shallow'), join(dir, 'shallow'));
 }
 
-const fetchArgs = ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', 'fetch', '-q', '--no-tags', 'origin'];
+const credentials = ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential'];
+const fetchArgs = [...credentials, 'fetch', '-q', '--no-tags', 'origin'];
 
 export async function prepareGithub(home, config, { owner, repo, number }, baseBranch) {
   const dir = await initBare(home, `${owner}__${repo}.git`, `https://github.com/${owner}/${repo}.git`);
@@ -46,6 +47,15 @@ export async function prepareLocal(home, { dir, base, head }) {
   await git('update-ref', `refs/prreview/local/${h}`, h);
   await git('update-ref', `refs/prreview/local/${b}`, b);
   return { repoDir, baseRef: b, headRef: h };
+}
+
+// the head of the PR or of the local branch now, with no fetch of its commits
+export async function upstreamHead(review) {
+  const { source } = review;
+  if (!source.number) return (await gitIn(source.dir)('rev-parse', '--verify', '--end-of-options', `${source.head}^{commit}`)).trim();
+  const head = (await gitIn(review.repo_dir)(...credentials, 'ls-remote', 'origin', `refs/pull/${source.number}/head`)).split(/\s/)[0];
+  if (!/^[0-9a-f]{40}$/.test(head)) throw new Error(`GitHub has no head for PR #${source.number}`);
+  return head;
 }
 
 // a commit that the clone may not have, for example the head before a force push

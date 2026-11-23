@@ -135,7 +135,8 @@ export async function reportHtml(rep, { threads: withThreads = true, diff: withD
     return `<details${withDiff ? '' : ' open'}><summary><span class="mono">${esc(f.status)} ${esc(f.path)}</span> <span class="add">+${f.additions}</span> <span class="del">−${f.deletions}</span>${fileRisk != null ? ` ${badge(`risk ${fileRisk}`)}` : ''}${d ? ` — ${esc(d.summary)}` : ''}</summary>${hunks}</details>`;
   };
   const threadHtml = (t) => {
-    const anchor = t.kind === 'file' ? `File ${t.anchor.file}` : t.kind === 'pr' ? 'The whole PR' : t.kind === 'finding' ? `Finding ${t.anchor.finding}` : t.anchor.ranges.map((x) => `${x.path}:${x.start}-${x.end}`).join(', ');
+    const anchor = (t.kind === 'file' ? `File ${t.anchor.file}` : t.kind === 'pr' ? 'The whole PR' : t.kind === 'finding' ? `Finding ${t.anchor.finding}` : t.anchor.ranges.map((x) => `${x.path}:${x.start}-${x.end}`).join(', '))
+      + (t.anchor.outdated ? ' (outdated: the code changed after the question)' : '');
     return `<div class="card"><h3>${esc(anchor)}</h3>${t.messages.filter((m) => m.status === 'done').map((m) => (m.role === 'user' ? `<p class="q"><b>Q:</b> ${esc(m.text)}</p>` : `<div class="a">${badge(m.source === 'analysis' ? 'from the analysis' : t.backend)}${mdHtml(m.text)}</div>`)).join('')}</div>`;
   };
   const bugs = [];

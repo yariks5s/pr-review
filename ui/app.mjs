@@ -163,6 +163,9 @@ export function threadNode(t, { compact = false } = {}) {
   const by = t.messages.some((m) => m.source === 'agent') ? t.backend : 'analysis';
   const title = t.kind === 'finding' ? `Codex · ${t.anchor.finding}` : t.kind === 'file' ? `File · ${t.anchor.file.split('/').pop()}` : t.kind === 'pr' ? 'The whole PR' : t.anchor.ranges.map((r) => `${r.path}:${r.start}-${r.end}`).join(', ');
   if (!compact) box.append(h('div', { className: 'head' }, h('span', { className: 't' }, title), badge(by, 'unknown')));
+  const old = t.anchor.outdated;
+  if (old) box.append(h('div', { className: 'outdated' }, `The code changed after this question. It was about ${old.ranges.map((r) => `${r.path.split('/').pop()}:${r.start}-${r.end}`).join(', ')} at ${short(old.head)}.`));
+  if (t.kind === 'finding' && t.anchor.head && t.anchor.head !== S.data.review.head) box.append(h('div', { className: 'outdated' }, `About a bug that the analysis of ${short(t.anchor.head)} found.`));
   const busy = t.messages.some((m) => m.status === 'running');
   for (const [i, m] of t.messages.entries()) {
     const body = m.role === 'user' ? h('div', {}, h('b', {}, 'Q: '), m.text)
@@ -229,7 +232,7 @@ export function onSelect(range) {
 // start page
 async function showStart() {
   $('tabs').hidden = true;
-  for (const id of ['status', 'gh', 'style', 'export', 'again', 'ask', 'share']) $(id).hidden = true;
+  for (const id of ['status', 'gh', 'style', 'export', 'again', 'ask', 'share', 'notice']) $(id).hidden = true;
   $('title').textContent = '';
   document.title = 'prreview';
   const rows = await api('GET', '/api/reviews');
@@ -289,14 +292,47 @@ function renderHeader() {
   const walk = views.lastWalk(app);
   const href = (tab) => (tab === 'files' && last ? link('files', last) : tab === 'walkthrough' && walk ? link('walkthrough', ...walk) : link(tab));
   $('tabs').replaceChildren(...TABS.map(([tab, label]) => h('a', { href: href(tab), className: S.tab === tab ? 'on' : '' }, label, counts[tab] ? h('span', { className: 'count' }, counts[tab]) : '')));
+  renderNotice();
 }
+
+// new commits after the analysis, and results that are still of an older head
+function renderNotice() {
+  const r = S.data.review;
+  const busy = ['running', 'queued'].includes(r.status);
+  const stale = Object.entries(S.data.heads ?? {}).filter(([, head]) => head && head !== r.head);
+  const update = (label) => h('button', { className: 'small primary', onclick: async () => {
+    try { await api('POST', `/api/reviews/${S.id}/run`, { pipeline: S.data.run?.pipeline.split(':')[0] ?? 'full' }); S.upstream = null; } catch (err) { toast(err.message); }
+  } }, label);
+  const parts = [];
+  if (S.upstream?.newer && !busy) parts.push(h('div', {}, h('b', {}, 'New commits'), ` since the analysis: ${short(r.head)} → ${short(S.upstream.head)}.`, update('Update the analysis')));
+  if (S.upstream?.error) parts.push(h('div', { className: 'muted' }, `Cannot check for new commits: ${S.upstream.error}`));
+  if (stale.length) {
+    const heads = [...new Set(stale.map(([, head]) => short(head)))].join(', ');
+    parts.push(h('div', {}, `${busy ? 'Updating' : 'Not updated'}: ${stale.map(([s]) => s).join(', ')} ${stale.length === 1 ? 'is' : 'are'} from ${heads}. They show only the hunks that did not change.`, busy ? '' : update('Analyze again')));
+  }
+  $('notice').hidden = !parts.length;
+  $('notice').replaceChildren(...parts);
+}
+
+// a push of the author after the analysis
+async function checkUpstream() {
+  const id = S.id;
+  if (!id || !S.data?.review.head) return;
+  const res = await api('GET', `/api/reviews/${id}/upstream`).catch((err) => ({ error: err.message }));
+  if (S.id !== id) return;
+  S.upstream = res;
+  renderNotice();
+}
+setInterval(() => { if (!document.hidden) checkUpstream(); }, 180000);
 
 export async function reload() {
   const [data, results] = await Promise.all([api('GET', `/api/reviews/${S.id}`), api('GET', `/api/reviews/${S.id}/results`)]);
-  if (data.review.head !== S.data?.review.head) S.files.clear();
+  const moved = data.review.head !== S.data?.review.head;
+  if (moved) S.files.clear();
   S.data = data;
   S.results = results;
   renderHeader();
+  if (moved) checkUpstream();
   await views[S.tab]?.(app, { refresh: true });
 }
 
@@ -315,6 +351,8 @@ async function route() {
     const [data, results] = await Promise.all([api('GET', `/api/reviews/${id}`), api('GET', `/api/reviews/${id}/results`)]);
     S.data = data;
     S.results = results;
+    S.upstream = null;
+    checkUpstream();
   }
   renderHeader();
   if (!S.data.review.head && S.tab !== 'pipeline') {

@@ -340,7 +340,9 @@ function renderNote(app, n) {
   }
   const d = n.d;
   const box = h('div', { className: 'pr-note draft' });
-  const show = () => box.replaceChildren(h('div', { className: 'h' }, `Draft comment · lines ${d.start_line}-${d.end_line}${d.exported_at ? ` · exported to review ${d.export_ref}` : ''}`), md(d.body),
+  const old = d.outdated && JSON.parse(d.outdated);
+  const show = () => box.replaceChildren(h('div', { className: 'h' }, `Draft comment · lines ${d.start_line}-${d.end_line}${d.exported_at ? ` · exported to review ${d.export_ref}` : ''}`),
+    old ? h('div', { className: 'outdated' }, `The code changed after you wrote this draft on lines ${old.start}-${old.end} at ${app.short(old.head)}. Edit it to export it.`) : '', md(d.body),
     d.exported_at ? '' : h('div', { style: 'display:flex;gap:6px;justify-content:flex-end' },
       h('button', { onclick: async () => { await api('DELETE', `/api/drafts/${d.id}`); await app.reload(); } }, 'Delete'),
       h('button', { onclick: edit }, 'Edit')));
@@ -741,6 +743,9 @@ export async function bugs(app, { refresh } = {}) {
   const codex = S.results.codex;
   if (!codex) return layout(app, h('div', { className: 'empty' }, 'The Codex review did not run yet. ', h('a', { href: app.link('pipeline') }, 'Open the pipeline')));
   const [fid, stepArg] = S.args;
+  // a question about a finding belongs to the Codex review of one head
+  const ofCodex = (t) => t.kind === 'finding' && (t.anchor.head ?? S.data.heads?.codex) === S.data.heads?.codex;
+  const older = S.data.threads.filter((t) => t.kind === 'finding' && !ofCodex(t));
   const card = (f) => {
     const v = ix.verdict.get(f.id);
     const ask = h('input', { className: 'grow', placeholder: 'Ask Codex about this finding', onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Enter') askCodex(); } });
@@ -767,14 +772,15 @@ export async function bugs(app, { refresh } = {}) {
           if (!d) return toast('No walkthrough location is inside the diff. GitHub takes line comments only on lines of the diff.');
           try { await api('POST', `/api/reviews/${S.id}/drafts`, d); toast(`Draft comment on ${d.path}:${d.start}.`); await app.reload(); } catch (err) { toast(err.message); }
         } }, 'Make comment')),
-      S.data.threads.filter((t) => t.kind === 'finding' && t.anchor.finding === f.id).map((t) => app.threadNode(t)),
+      S.data.threads.filter((t) => ofCodex(t) && t.anchor.finding === f.id).map((t) => app.threadNode(t)),
       h('div', { className: 'row', style: 'margin-top:6px' }, ask, h('button', { className: 'small', onclick: askCodex, disabled: !f.session }, 'Ask Codex')));
   };
   const live = codex.findings.filter((f) => ix.verdict.get(f.id)?.verdict !== 'refuted');
   const refuted = codex.findings.filter((f) => ix.verdict.get(f.id)?.verdict === 'refuted');
   const listPane = h('div', { className: 'page', id: 'bug-list', style: fid && stepArg != null ? 'flex:0 0 520px;border-right:1px solid var(--line)' : '' }, h('div', { className: 'inner' },
     live.length ? live.map(card) : h('p', { className: 'muted' }, 'No bugs found.'),
-    refuted.length ? h('details', {}, h('summary', {}, `Refuted by the verification (${refuted.length})`), refuted.map(card)) : ''));
+    refuted.length ? h('details', {}, h('summary', {}, `Refuted by the verification (${refuted.length})`), refuted.map(card)) : '',
+    older.length ? h('details', {}, h('summary', {}, `Questions about the bugs of an older analysis (${older.length})`), older.map((t) => app.threadNode(t))) : ''));
   const f = codex.findings.find((x) => x.id === fid);
   if (!f || stepArg == null || !f.walkthrough.length) {
     layout(app, listPane);
@@ -876,7 +882,9 @@ export async function rounds(app) {
   const path = res.files.some((f) => f.path === S.args[0]) ? S.args[0] : res.files[0].path;
   const f = res.files.find((x) => x.path === path);
   const host = h('div', { className: 'diffhost' });
-  const tree = h('nav', { id: 'tree' }, h('div', { className: 'dir' }, `since ${app.short(res.oldHead)}, the merges of the base branch are not shown`),
+  const since = h('select', { title: 'Compare with', onchange: () => app.go('rounds', path, since.value) },
+    (res.choices.some((c) => c.head === res.oldHead) ? res.choices : [{ head: res.oldHead, label: 'the link' }, ...res.choices]).map((c) => h('option', { value: c.head, selected: c.head === res.oldHead }, `${c.label} · ${app.short(c.head)}`)));
+  const tree = h('nav', { id: 'tree' }, h('div', { className: 'dir' }, 'since ', since), h('div', { className: 'dir' }, 'the merges of the base branch are not shown'),
     res.files.map((x) => h('a', { className: `file${x.path === path ? ' on' : ''}`, href: app.link('rounds', x.path, S.args[1]), title: x.conflict ? 'The base branch changed this file in a conflicting way: the view shows the raw change' : x.path },
       h('span', { className: `st ${x.status}` }, x.status), h('span', { className: 'name mono' }, x.path), x.conflict ? badge('raw', 'inferred') : '')),
     res.answered.length ? [h('div', { className: 'dir' }, 'review threads near the new changes'), res.answered.map((u, i) => h('a', { className: 'file', href: u, target: '_blank', rel: 'noopener' }, `thread ${i + 1}`))] : '');

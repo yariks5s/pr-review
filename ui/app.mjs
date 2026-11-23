@@ -17,7 +17,9 @@ export const badge = (text, cls = text) => h('span', { className: `badge ${cls}`
 export const short = (sha) => (sha ?? '').slice(0, 8);
 
 export async function api(method, path, body) {
-  const res = await fetch(path, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body && JSON.stringify(body) });
+  // the server takes POST and PUT only as JSON, which a form on another site cannot send; so they always carry a JSON body
+  const write = method === 'POST' || method === 'PUT';
+  const res = await fetch(path, { method, headers: write ? { 'content-type': 'application/json' } : {}, body: write ? JSON.stringify(body ?? {}) : undefined });
   const out = await res.json();
   if (!res.ok) throw new Error(out.error);
   return out;
@@ -276,7 +278,7 @@ function renderHeader() {
   const busy = ['running', 'queued'].includes(r.status);
   Object.assign($('again'), { hidden: false, textContent: busy ? 'Cancel analysis' : 'Analyze again', className: `small${busy ? '' : ' primary'}`, title: busy ? 'Stop the running analysis' : 'Get the newest commits and run the pipeline again. Unchanged stages come from the cache.' });
   const drafts = S.data.drafts.filter((d) => !d.exported_at).length;
-  Object.assign($('export'), { hidden: !(drafts && r.source.number), textContent: `Export ${drafts} drafts`, title: 'Make a pending GitHub review from the drafts' });
+  Object.assign($('export'), { hidden: !(drafts && r.source.number), textContent: `Export ${drafts} ${drafts === 1 ? 'draft' : 'drafts'}`, title: 'Make a pending GitHub review from the drafts' });
   $('style').hidden = false;
   $('style').textContent = S.style === 'split' ? 'Unified view' : 'Split view';
   const findings = (S.results.codex?.findings ?? []).filter((f) => index().verdict.get(f.id)?.verdict !== 'refuted').length;
@@ -383,7 +385,6 @@ export function shareDialog() {
   };
   const action = (label, note, onclick) => h('div', { className: 'row', style: 'padding:6px 0;border-top:1px solid var(--line)' },
     h('div', { className: 'grow' }, h('b', {}, label), h('div', { className: 'muted', style: 'font-size:12px' }, note)), onclick);
-  const linkButton = (text, href, attrs = {}) => h('a', { href, ...attrs }, h('button', { className: 'small' }, text));
   p.replaceChildren(h('div', { className: 'box', style: 'padding:12px' },
     h('div', { className: 'row', style: 'margin-bottom:8px' }, h('b', { className: 'grow' }, 'Share the analysis'), h('button', { className: 'small', onclick: close }, 'Close')),
     h('div', { className: 'row', style: 'gap:16px;margin-bottom:8px' },
@@ -535,10 +536,10 @@ $('again').addEventListener('click', async () => {
 });
 $('export').addEventListener('click', async () => {
   const n = S.data.drafts.filter((d) => !d.exported_at).length;
-  if (!confirm(`Make a pending GitHub review with ${n} draft comments? It stays pending until you submit it on GitHub.`)) return;
+  if (!confirm(`Make a pending GitHub review with ${n} draft ${n === 1 ? 'comment' : 'comments'}? It stays pending until you submit it on GitHub.`)) return;
   try {
     const res = await api('POST', `/api/reviews/${S.id}/export`);
-    toast(`Pending review ${res.id} with ${res.comments} comments. Submit it on GitHub.`, 8000);
+    toast(`Pending review ${res.id} with ${res.comments} ${res.comments === 1 ? 'comment' : 'comments'}. Submit it on GitHub.`, 8000);
     await reload();
   } catch (err) { toast(err.message, 8000); }
 });

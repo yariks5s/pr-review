@@ -421,7 +421,7 @@ function sidePanel(app, path, hunk, file) {
   add(
     // what matters first: the hunk, its purpose, its bugs
     h('div', { className: 'row', style: 'margin-top:10px' },
-      h('span', { className: 'grow ellipsis', title: `${hunk}\nnew ${ns}-${ne}, old ${os}-${oe}${hk.header ? `\n${hk.header}` : ''}` }, h('b', {}, `Hunk ${hunk.slice(hunk.lastIndexOf('#') + 1)}`), h('span', { className: 'muted' }, ` of ${f.hunks.length} · lines ${hk.newLines ? `${ns}-${ne}` : `${os}-${oe} (old)`}`)),
+      h('span', { className: 'grow ellipsis', title: `${hunk}\nnew ${ns}-${ne}, old ${os}-${oe}${hk.header ? `\n${hk.header}` : ''}` }, h('b', {}, `Hunk ${f.hunks.findIndex((x) => x.id === hunk) + 1}`), h('span', { className: 'muted' }, ` of ${f.hunks.length} · lines ${hk.newLines ? `${ns}-${ne}` : `${os}-${oe} (old)`}`)),
       risk ? h('span', { className: 'badge', style: `background:${riskColor(risk.score)};color:#fff;border:none`, title: [...risk.reasons, ...risk.signals].join('\n') }, `risk ${risk.score}`) : '',
       h('button', { className: 'small', onclick: async () => { await api('POST', `/api/reviews/${S.id}/viewed`, { hash: hk.hash, viewed: !viewed }); await app.reload(); } }, viewed ? 'Viewed ✓' : 'Mark viewed')),
     unit ? h('div', { className: 'intent' },

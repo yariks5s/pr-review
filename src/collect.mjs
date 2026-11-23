@@ -64,11 +64,14 @@ export function parseHunks(path, patch) {
     else continue;
     cur.lines.push(line);
   }
-  return hunks.map((h, i) => ({
-    ...h,
-    id: `${path}#${i + 1}`,
-    hash: createHash('sha1').update(`${path}\0${h.lines.join('\n')}`).digest('hex').slice(0, 16),
-  }));
+  // the id comes from the content, so it stays the same after a push that does not change the hunk
+  const seen = new Map();
+  return hunks.map((h) => {
+    const hash = createHash('sha1').update(`${path}\0${h.lines.join('\n')}`).digest('hex').slice(0, 16);
+    const n = (seen.get(hash) ?? 0) + 1;
+    seen.set(hash, n);
+    return { ...h, id: `${path}#${hash.slice(0, 6)}${n > 1 ? `-${n}` : ''}`, hash };
+  });
 }
 
 // path -> {hunks, patch}

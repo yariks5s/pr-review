@@ -151,7 +151,8 @@ export class Pipelines {
         prompt: promptFile && existsSync(promptFile) ? readFileSync(promptFile, 'utf8') : null,
         system: def.agent ? readFileSync(join(APP, 'prompts', 'system.md'), 'utf8') : null,
         inputs: [...def.needs, ...def.uses].filter((d) => d !== 'collect').map((d) => [d, output(d) && hash(output(d))]),
-        files: name === 'provenance' || name === 'blast' ? state.files.map((f) => [f.path, f.hunks.map((h) => h.hash)]) : null,
+        // outputs refer to hunks by id, so a cached output must have the same ids
+        files: state.files.map((f) => [f.path, f.hunks.map((h) => [h.id, h.hash])]),
       });
       running.add(name);
       updateRow(name, { status: 'running', started_at: now(), backend: settings.backend, model: settings.model ?? null, input_hash: inputHash });

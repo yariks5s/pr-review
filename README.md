@@ -57,7 +57,7 @@ The app checks each quote of the AI against its source and drops the quotes that
 
 - **Overview**: summary, bugs, story, a risk treemap, unexplained changes, the checklist.
 - **Files**: the file tree with risk colors and descriptions, the diff with the commit of each line (hover), and a risk bar. Click a line to open its hunk in the side panel. The side panel shows the intent card, the commits, the bugs, the GitHub threads, the PR that wrote the replaced lines, the users of the changed code and the questions.
-- **Walkthrough**: the story step by step over the diff (`n`, `p`).
+- **Walkthrough**: the story step by step over the diff (`n`, `p`). "All files" shows all files of a step one below the other. The tab opens the step and the file that were open last, at the same scroll position.
 - **Bugs**: the findings with the verification verdict. "Walk through" opens each code location of the bug in order. "Make comment" makes a draft with a GitHub `suggestion` block when the fix changes one hunk. "Ask Codex" continues the Codex session of the review.
 - **History**: the story of the development, the timeline, `range-diff` for each force push, and the code that the author added and then deleted.
 - **Since my review**: the PR changes since your last review on GitHub. Changes merged from the base branch are not shown.

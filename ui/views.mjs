@@ -593,14 +593,10 @@ async function outsideFile(app, path, range) {
 
 // ---------- walkthrough ----------
 
-// the question threads on the given files, in a section that can collapse
-function stepQuestions(app, paths) {
-  const list = app.S.data.threads.filter((t) => t.kind === 'code' && t.anchor.ranges.some((r) => paths.includes(r.path)));
-  const node = list.length
-    ? section(app, 'walk-questions', 'Your questions in this step', list.length, list.map((t) => app.threadNode(t)), true)
-    : app.h('div', { className: 'muted', style: 'font-size:12px;margin-top:6px' }, 'Select lines to ask a question. The answer shows next to the code and here.');
-  node.id = 'step-questions';
-  return node;
+// the step and the file that were open last in the walkthrough, per review
+const walkKey = (app) => `lastWalk:${app.S.id}`;
+export function lastWalk(app) {
+  try { return JSON.parse(localStorage.getItem(walkKey(app)) ?? 'null'); } catch { return null; }
 }
 
 export async function walkthrough(app, { refresh } = {}) {
@@ -608,61 +604,77 @@ export async function walkthrough(app, { refresh } = {}) {
   const ix = index();
   const steps = S.results.story?.steps;
   if (!steps) return layout(app, h('div', { className: 'empty' }, 'The story stage did not run yet.'));
-  const n = Math.min(Math.max(0, +(S.args[0] ?? 0)), steps.length - 1);
+  // the tab with no step opens the step and the file that were open last
+  const args = S.args.length ? S.args : (lastWalk(app) ?? []);
+  const n = Math.min(Math.max(0, +(args[0] ?? 0)), steps.length - 1);
   const step = steps[n];
   const units = step.units.map((id) => S.results.units.units.find((u) => u.unit_id === id)).filter(Boolean);
   const hunkIds = units.flatMap((u) => u.hunks);
   const paths = [...new Set(hunkIds.map(fileOfHunk))];
-  const path = paths.includes(S.args[1]) ? S.args[1] : paths[0];
+  // "*" shows all files of the step in one view
+  const all = args[1] === '*' && paths.length > 1;
+  const path = all ? '*' : paths.includes(args[1]) ? args[1] : paths[0];
+  const shown = all ? paths : path ? [path] : [];
+  try { localStorage.setItem(walkKey(app), JSON.stringify([n, path ?? null])); } catch {}
   const viewKey = `walk|${n}|${path}|${S.style}|${S.data.review.head}`;
   // a refresh, for example a new answer, keeps the diff and its scroll position
-  if (refresh && ON.view && ON.viewKey === viewKey && ON.notesFor) {
-    ON.view.setNotes(ON.notesFor());
-    app.$('step-questions')?.replaceWith(stepQuestions(app, paths));
-    return;
-  }
+  if (refresh && ON.view && ON.viewKey === viewKey && ON.notesFor) return ON.view.setNotes(ON.notesFor());
+
   const host = h('div', { className: 'diffhost' });
   const list = h('div', { className: 'steps' }, steps.map((s, i) => h('div', { className: `step${i === n ? ' on' : ''}`, onclick: () => app.go('walkthrough', i) },
     h('div', {}, h('b', {}, `${i + 1}. `), s.title), s.mechanical ? h('div', { className: 'muted', style: 'font-size:12px' }, 'mechanical, collapsed') : '')));
+  const chip = (target, label, title) => h('button', { className: `small${target === path ? ' primary' : ''}`, title, onclick: () => app.go('walkthrough', n, target) }, label);
   const explain = h('div', { className: 'explain' },
     h('div', { className: 'row' }, h('b', { className: 'grow' }, `Step ${n + 1} of ${steps.length}: ${step.title}`),
       h('button', { className: 'small', disabled: n === 0, onclick: () => app.go('walkthrough', n - 1) }, '← p'), h('button', { className: 'small', disabled: n === steps.length - 1, onclick: () => app.go('walkthrough', n + 1) }, 'n →')),
     app.md(step.explanation),
     h('div', { className: 'row' }, units.map((u) => h('span', {}, app.badge(u.unit_id, 'unknown'), ' ', u.title, ' ', app.badge(`why: ${u.why_source}`, u.why_source)))),
-    h('div', { className: 'row', style: 'margin-top:6px' }, paths.map((p) => h('button', { className: `small${p === path ? ' primary' : ''}`, onclick: () => app.go('walkthrough', n, p) }, p.split('/').pop()))),
-    stepQuestions(app, paths));
+    h('div', { className: 'row', style: 'margin-top:6px' },
+      paths.length > 1 ? chip('*', `All files (${paths.length})`, 'Show all files of this step one below the other') : '',
+      paths.map((p) => chip(p, p.split('/').pop(), p))));
   layout(app, list, h('section', { id: 'center' }, explain, h('div', { className: 'diffwrap' }, host)));
   Object.assign(ON, { viewKey, notesFor: null });
   ON.key = (e) => {
     if (e.key === 'n' && n < steps.length - 1) app.go('walkthrough', n + 1);
     if (e.key === 'p' && n > 0) app.go('walkthrough', n - 1);
   };
-  if (step.mechanical && S.args[1] !== path) return host.replaceChildren(h('div', { className: 'empty' }, 'Mechanical changes are collapsed. ', h('a', { onclick: () => app.go('walkthrough', n, path) }, 'Show them')));
-  if (!path) return host.replaceChildren(h('div', { className: 'empty' }, 'This step has no hunks.'));
-  const f = S.data.files.find((x) => x.path === path);
-  const file = await app.fileData(path);
-  const own = f.hunks.filter((hk) => hunkIds.includes(hk.id));
+  if (step.mechanical && args[1] == null) return host.replaceChildren(h('div', { className: 'empty' }, 'Mechanical changes are collapsed. ', h('a', { onclick: () => app.go('walkthrough', n, paths.length > 1 ? '*' : paths[0]) }, 'Show them')));
+  if (!shown.length) return host.replaceChildren(h('div', { className: 'empty' }, 'This step has no hunks.'));
+
+  const loaded = await Promise.all(shown.map(async (p) => ({ f: S.data.files.find((x) => x.path === p), file: await app.fileData(p) })));
+  if (ON.viewKey !== viewKey) return;
   const mark = 'box-shadow: inset 4px 0 0 light-dark(#8250df, #a371f7)';
-  const css = rangeCss(own.flatMap((hk) => [...hk.added.map((l) => ({ side: 'additions', start: l, end: l, css: mark })), ...hk.deleted.map((l) => ({ side: 'deletions', start: l, end: l, css: mark }))]), 'diff', S.style);
-  // one note per unit, at its first changed line in this file, and the questions, drafts and GitHub threads of the file
-  const notesFor = () => {
+  const own = loaded.map(({ f }) => f.hunks.filter((hk) => hunkIds.includes(hk.id)));
+  const css = rangeCss(loaded.flatMap(({ f }, i) => own[i].flatMap((hk) => [
+    ...hk.added.map((l) => ({ side: 'additions', start: l, end: l, css: mark, file: all ? f.path : undefined })),
+    ...hk.deleted.map((l) => ({ side: 'deletions', start: l, end: l, css: mark, file: all ? f.path : undefined })),
+  ])), 'diff', S.style);
+  // per file: one note per unit at its first changed line, then the questions, drafts and GitHub threads
+  const notesFor = () => loaded.flatMap(({ f, file }, i) => {
     const seen = new Set();
-    const unitNotes = own.map((hk) => {
+    const unitNotes = own[i].map((hk) => {
       const u = ix.unitOf.get(hk.id);
       if (!u || seen.has(u.unit_id)) return null;
       seen.add(u.unit_id);
       return hk.added.length ? { key: hk.id, side: 'additions', line: hk.added[0], u } : { key: hk.id, side: 'deletions', line: hk.deleted[0] ?? hk.oldStart, u };
     }).filter(Boolean);
-    return [...unitNotes, ...fileNotes(app, path, file)];
-  };
-  ON.view = mountView(host, { kind: 'diff', name: f.path, oldName: f.oldPath ?? f.path, old: file.old, new: file.new }, {
+    return [...unitNotes, ...fileNotes(app, f.path, file)].map((x) => ({ ...x, file: f.path, key: `${f.path}|${x.key}` }));
+  });
+  ON.view = mountView(host, loaded.map(({ f, file }) => ({ kind: 'diff', name: f.path, oldName: f.oldPath ?? f.path, old: file.old, new: file.new })), {
     style: S.style, css, notes: notesFor(), onSelect: app.onSelect,
     renderNote: (x) => (x?.u
       ? h('div', { className: 'pr-note step' }, h('div', { className: 'h' }, `${x.u.unit_id} · ${x.u.title} · why: ${x.u.why_source}`), h('div', {}, x.u.what), x.u.why ? h('div', {}, h('b', {}, 'Why: '), x.u.why) : '')
       : renderNote(app, x)),
   });
   ON.notesFor = notesFor;
-  if (own[0]) setTimeout(() => ON.view?.scrollTo(own[0].added[0] ?? own[0].newStart), 120);
+  // back to the place where the reviewer left this step, else the first marked line
+  const key = `${S.id}:walk:${n}:${path}`;
+  if (app.scrolls.get(key)) keepScroll(app, host, `walk:${n}:${path}`);
+  else {
+    const firstOwn = own.findIndex((x) => x.length);
+    if (firstOwn >= 0) setTimeout(() => ON.view?.scrollTo(own[firstOwn][0].added[0] ?? own[firstOwn][0].newStart, 'additions', loaded[firstOwn].f.path), 150);
+    keepScroll(app, host, `walk:${n}:${path}`);
+  }
 }
 
 // ---------- bugs ----------

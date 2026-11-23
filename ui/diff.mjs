@@ -29,38 +29,46 @@ function hash53(str) {
 // the worker pool caches the highlighted result by this key, so a second view of the same text is fast
 const contents = (name, text) => ({ name, contents: text, cacheKey: `${name}:${text.length}:${hash53(text)}` });
 
-// a CSS selector for line `n` on `side` ("additions" = new file, "deletions" = old file)
-export function lineSelector(side, n, kind, style) {
-  if (kind === 'file') return `[data-line="${n}"]`;
-  if (style === 'split') return `[data-${side}] [data-line="${n}"]`;
+// the CSS selectors for line `n` on `side` ("additions" = new file, "deletions" = old file)
+export function lineSelectors(side, n, kind, style) {
+  if (kind === 'file') return [`[data-line="${n}"]`];
+  if (style === 'split') return [`[data-${side}] [data-line="${n}"]`];
   // unified: a deletion has the old number in data-line, a context line has it in data-alt-line
   return side === 'deletions'
-    ? `[data-line-type="change-deletion"][data-line="${n}"],[data-line-type="context"][data-alt-line="${n}"]`
-    : `[data-line="${n}"]:not([data-line-type="change-deletion"])`;
+    ? [`[data-line-type="change-deletion"][data-line="${n}"]`, `[data-line-type="context"][data-alt-line="${n}"]`]
+    : [`[data-line="${n}"]:not([data-line-type="change-deletion"])`];
 }
 
-// CSS rules for [{side, start, end, css}] ranges, at most 2000 lines
+// inside the shadow root of one file of a view with several files
+const fileScope = (file) => `:host([data-pr-file="${String(file).replace(/["\\]/g, '\\$&')}"]) `;
+
+// CSS rules for [{side, start, end, css, file?}] ranges, at most 2000 lines; `file` limits a range to one file of the view
 export function rangeCss(ranges, kind, style) {
   const rules = [];
   let budget = 2000;
   for (const r of ranges) {
     const sels = [];
-    for (let l = r.start; l <= r.end && budget > 0; l++, budget--) sels.push(lineSelector(r.side, l, kind, style));
+    for (let l = r.start; l <= r.end && budget > 0; l++, budget--) sels.push(...lineSelectors(r.side, l, kind, style).map((x) => (r.file ? fileScope(r.file) + x : x)));
     if (sels.length) rules.push(`${sels.join(',')}{${r.css}}`);
   }
   return rules.join('\n');
 }
 
+// one CodeView with one or more items of one kind: diffs, or whole files
 // item: {kind: 'diff', name, oldName, old, new} or {kind: 'file', name, contents}
-// opts: {style, css, notes: [{side, line, key, data}], renderNote(note) -> Element, onLineEnter, onLineLeave, onLineClick, onSelect}
-export function mountView(host, item, opts) {
+// opts: {style, css, expand, notes: [{file?, side, line, key, ...}], renderNote(note), onLineEnter, onLineLeave, onLineClick, onSelect}
+// a note without `file` belongs to the first item
+export function mountView(host, itemOrItems, opts) {
   host.replaceChildren();
-  const id = item.name;
-  const kind = item.kind;
+  const items = [itemOrItems].flat();
+  const first = items[0].name;
+  const kind = items[0].kind;
   const style = opts.style ?? 'split';
   let notes = opts.notes ?? [];
   let version = 0;
-  const lineInfo = (line) => ({
+  const fileOf = (entry) => entry?.item?.id ?? first;
+  const lineInfo = (line, entry) => ({
+    file: fileOf(entry),
     side: kind === 'file' ? 'additions' : line.annotationSide === 'deletions' ? 'deletions' : 'additions',
     line: line.lineNumber, type: line.lineType ?? 'context', element: line.lineElement,
   });
@@ -74,33 +82,37 @@ export function mountView(host, item, opts) {
     expandUnchanged: !!opts.expand,
     // the split columns follow --pr-split, which the splitter sets on the host
     unsafeCSS: `[data-diff-type="split"][data-overflow="scroll"] { grid-template-columns: minmax(0, var(--pr-split, 50%)) minmax(0, 1fr) !important; }\n${opts.css ?? ''}`,
-    onLineEnter: (line) => opts.onLineEnter?.(lineInfo(line)),
+    // the renderer can reuse a container for another file, so the file attribute is set on each render
+    onPostRender: (container, _, phase, entry) => { if (phase !== 'unmount' && container?.setAttribute) container.setAttribute('data-pr-file', fileOf(entry)); },
+    onLineEnter: (line, entry) => opts.onLineEnter?.(lineInfo(line, entry)),
     onLineLeave: () => opts.onLineLeave?.(),
-    onLineClick: (line) => opts.onLineClick?.(lineInfo(line)),
-    onLineSelectionEnd: (range) => {
+    onLineClick: (line, entry) => opts.onLineClick?.(lineInfo(line, entry)),
+    onLineSelectionEnd: (range, entry) => {
       if (!range) return;
       const side = kind === 'file' ? 'additions' : (range.endSide ?? range.side) === 'deletions' ? 'deletions' : 'additions';
-      opts.onSelect?.({ path: id, side, start: Math.min(range.start, range.end ?? range.start), end: Math.max(range.start, range.end ?? range.start) });
+      opts.onSelect?.({ path: fileOf(entry), side, start: Math.min(range.start, range.end ?? range.start), end: Math.max(range.start, range.end ?? range.start) });
     },
     renderAnnotation: (a) => opts.renderNote?.(notes.find((n) => n.key === a.metadata.key)) ?? document.createElement('div'),
   }, workers);
-  const annotations = () => notes.map((n) => ({ side: n.side, lineNumber: n.line, metadata: { key: n.key } }));
-  const build = () => kind === 'file'
-    ? { id, type: 'file', file: contents(item.name, item.contents), annotations: annotations(), version }
-    : { id, type: 'diff', fileDiff: parseDiffFromFile(contents(item.oldName ?? item.name, item.old), contents(item.name, item.new)), annotations: annotations(), version };
+  const annotations = (id) => notes.filter((n) => (n.file ?? first) === id).map((n) => ({ side: n.side, lineNumber: n.line, metadata: { key: n.key } }));
+  const build = (item) => item.kind === 'file'
+    ? { id: item.name, type: 'file', file: contents(item.name, item.contents), annotations: annotations(item.name), version }
+    : { id: item.name, type: 'diff', fileDiff: parseDiffFromFile(contents(item.oldName ?? item.name, item.old), contents(item.name, item.new)), annotations: annotations(item.name), version };
   viewer.setup(host);
-  viewer.setItems([build()]);
+  viewer.setItems(items.map(build));
   const splitter = kind === 'diff' && style === 'split' ? addSplitter(host) : null;
   return {
     kind, style,
     setNotes(list) {
       notes = list;
       version++;
-      const cur = viewer.getItem(id);
-      if (cur) viewer.updateItem({ ...cur, annotations: annotations(), version });
+      for (const item of items) {
+        const cur = viewer.getItem(item.name);
+        if (cur) viewer.updateItem({ ...cur, annotations: annotations(item.name), version });
+      }
     },
-    scrollTo(line, side = 'additions') {
-      viewer.scrollTo(kind === 'file' ? { type: 'line', id, lineNumber: line, align: 'center' } : { type: 'line', id, lineNumber: line, side, align: 'center' });
+    scrollTo(line, side = 'additions', file = first) {
+      viewer.scrollTo(kind === 'file' ? { type: 'line', id: file, lineNumber: line, align: 'center' } : { type: 'line', id: file, lineNumber: line, side, align: 'center' });
     },
     clearSelection: () => viewer.clearSelectedLines?.(),
     destroy: () => { splitter?.remove(); viewer.cleanUp(); },

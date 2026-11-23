@@ -284,9 +284,11 @@ function renderHeader() {
   const findings = (S.results.codex?.findings ?? []).filter((f) => index().verdict.get(f.id)?.verdict !== 'refuted').length;
   const counts = { bugs: findings || null, files: S.data.files.length, threads: null };
   $('tabs').hidden = false;
-  // the Files tab opens the file that was open last
+  // the Files and Walkthrough tabs open the file and the step that were open last
   const last = lastFile();
-  $('tabs').replaceChildren(...TABS.map(([tab, label]) => h('a', { href: tab === 'files' && last ? link('files', last) : link(tab), className: S.tab === tab ? 'on' : '' }, label, counts[tab] ? h('span', { className: 'count' }, counts[tab]) : '')));
+  const walk = views.lastWalk(app);
+  const href = (tab) => (tab === 'files' && last ? link('files', last) : tab === 'walkthrough' && walk ? link('walkthrough', ...walk) : link(tab));
+  $('tabs').replaceChildren(...TABS.map(([tab, label]) => h('a', { href: href(tab), className: S.tab === tab ? 'on' : '' }, label, counts[tab] ? h('span', { className: 'count' }, counts[tab]) : '')));
 }
 
 export async function reload() {

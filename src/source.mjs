@@ -41,13 +41,16 @@ export function matchPaths(tree, query) {
 }
 
 // a score for a path and a lower-case query: a basename match is best, then a path match, then the letters in order
+// `good` is a match that may lift a changed or related file above the others
 function fuzzyScore(path, q) {
   const lower = path.toLowerCase();
   const base = lower.lastIndexOf('/') + 1;
   const inBase = lower.indexOf(q, base);
-  if (inBase >= 0) return 2000 + (inBase === base ? 500 : 0) - (lower.length - base);
+  // the whole file name comes before any lifted file: the reviewer typed exactly this file
+  if (inBase === base && q.length === lower.length - base) return { score: 3000, good: true, exact: true };
+  if (inBase >= 0) return { score: 2000 + (inBase === base ? 500 : 0) - (lower.length - base), good: true };
   const inPath = lower.indexOf(q);
-  if (inPath >= 0) return 1000 - lower.length / 10;
+  if (inPath >= 0) return { score: 1000 - lower.length / 10, good: true };
   let score = 0, from = 0, last = -2;
   for (const ch of q) {
     const j = lower.indexOf(ch, from);
@@ -58,17 +61,20 @@ function fuzzyScore(path, q) {
     last = j;
     from = j + 1;
   }
-  return score - lower.length / 50;
+  // letters that are mostly together or at word starts; letters scattered by chance are not good
+  return { score: score - lower.length / 50, good: score / q.length >= 5 };
 }
 
 // the best `limit` paths for a query, like the quick open of an editor
-export function fuzzyFind(paths, query, limit = 50) {
+// tierOf(path): 2 for a changed file, 1 for a related file, 0 else; a good match of a higher tier comes first
+export function fuzzyFind(paths, query, limit = 50, tierOf = () => 0) {
   const q = query.toLowerCase().replace(/\s+/g, '');
   if (!q) return [];
   const scored = [];
   for (const p of paths) {
-    const s = fuzzyScore(p, q);
-    if (s != null) scored.push([s, p]);
+    const m = fuzzyScore(p, q);
+    // exact names first, and among them the changed and related ones
+    if (m) scored.push([m.exact ? 3 + tierOf(p) / 10 : m.good ? tierOf(p) : 0, m.score, p]);
   }
-  return scored.sort((a, b) => b[0] - a[0] || a[1].length - b[1].length).slice(0, limit).map(([, p]) => p);
+  return scored.sort((a, b) => b[0] - a[0] || b[1] - a[1] || a[2].length - b[2].length).slice(0, limit).map(([, , p]) => p);
 }

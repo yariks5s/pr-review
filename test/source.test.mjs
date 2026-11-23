@@ -51,3 +51,25 @@ test('the file finder matches a basename first, then a path, then the letters in
   assert.deepEqual(fuzzyFind(tree, 'zzz'), []);
   assert.deepEqual(fuzzyFind(tree, ''), []);
 });
+
+test('the file finder lifts the changed files, then the related ones, when they match well', async () => {
+  const { fuzzyFind } = await import('../src/source.mjs');
+  const tree = [
+    'src/Core/Settings.cpp',
+    'src/Core/SettingsChangesHistory.cpp',
+    'src/Processors/QueryPlan/Optimizations/filterPushDown.cpp',
+    'src/Processors/QueryPlan/FilterStep.cpp',
+    'src/Interpreters/InterpreterSelectQuery.cpp',
+  ];
+  const tier = (p) => (p.endsWith('filterPushDown.cpp') ? 2 : p.endsWith('FilterStep.cpp') ? 1 : p.endsWith('SettingsChangesHistory.cpp') ? 2 : 0);
+  // an exact basename of an unchanged file loses to a good match of a changed file
+  assert.deepEqual(fuzzyFind(tree, 'settings', 5, tier).slice(0, 2), ['src/Core/SettingsChangesHistory.cpp', 'src/Core/Settings.cpp']);
+  // changed first, then related, then the rest
+  assert.deepEqual(fuzzyFind(tree, 'filter', 5, tier), ['src/Processors/QueryPlan/Optimizations/filterPushDown.cpp', 'src/Processors/QueryPlan/FilterStep.cpp']);
+  // the whole file name wins over a lifted file, and among the same names the related one comes first
+  assert.equal(fuzzyFind(tree, 'settings.cpp', 5, tier)[0], 'src/Core/Settings.cpp');
+  assert.equal(fuzzyFind(['src/A/Utils.cpp', 'src/Processors/QueryPlan/Optimizations/Utils.cpp'], 'utils.cpp', 5, (p) => (p.includes('QueryPlan') ? 1 : 0))[0], 'src/Processors/QueryPlan/Optimizations/Utils.cpp');
+  // letters that only happen to be in order in a changed path do not lift it
+  assert.equal(fuzzyFind(tree, 'interpsel', 5, tier)[0], 'src/Interpreters/InterpreterSelectQuery.cpp');
+  assert.equal(fuzzyFind(['a/zzsettingszz.txt', 'src/Core/Settings.cpp'], 'stgs', 5, (p) => (p.startsWith('src') ? 0 : 2))[0], 'src/Core/Settings.cpp');
+});

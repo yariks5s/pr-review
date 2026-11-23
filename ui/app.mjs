@@ -54,6 +54,16 @@ export const TABS = [
 export const link = (tab, ...args) => `#/r/${S.id}/${tab}${args.filter((a) => a != null).map((a) => `/${encodeURIComponent(a)}`).join('')}`;
 export const go = (tab, ...args) => (location.hash = link(tab, ...args));
 
+// the file that was open last in the Files tab, per review
+export function lastFile() {
+  try { return localStorage.getItem(`lastFile:${S.id}`); } catch { return null; }
+}
+export function setLastFile(path) {
+  try { if (path) localStorage.setItem(`lastFile:${S.id}`, path); else localStorage.removeItem(`lastFile:${S.id}`); } catch {}
+}
+// the scroll position of each open file, so that a return to it is where the reviewer left it
+export const scrolls = new Map(); // "review:path" -> scrollTop
+
 export async function fileData(path) {
   if (!S.files.has(path)) S.files.set(path, api('GET', `/api/reviews/${S.id}/file?path=${encodeURIComponent(path)}`).catch((err) => { S.files.delete(path); throw err; }));
   return S.files.get(path);
@@ -272,7 +282,9 @@ function renderHeader() {
   const findings = (S.results.codex?.findings ?? []).filter((f) => index().verdict.get(f.id)?.verdict !== 'refuted').length;
   const counts = { bugs: findings || null, files: S.data.files.length, threads: null };
   $('tabs').hidden = false;
-  $('tabs').replaceChildren(...TABS.map(([tab, label]) => h('a', { href: link(tab), className: S.tab === tab ? 'on' : '' }, label, counts[tab] ? h('span', { className: 'count' }, counts[tab]) : '')));
+  // the Files tab opens the file that was open last
+  const last = lastFile();
+  $('tabs').replaceChildren(...TABS.map(([tab, label]) => h('a', { href: tab === 'files' && last ? link('files', last) : link(tab), className: S.tab === tab ? 'on' : '' }, label, counts[tab] ? h('span', { className: 'count' }, counts[tab]) : '')));
 }
 
 export async function reload() {
@@ -399,12 +411,15 @@ export function quickOpen() {
   const close = () => { p.hidden = true; p.replaceChildren(); };
   const open = (path) => { close(); go('files', path); };
   const draw = () => list.replaceChildren(...(results.length ? results.map((r, i) => h('div', { className: `result${i === active ? ' on' : ''}`, onmousedown: (e) => { e.preventDefault(); open(r.path); } },
-    h('span', { className: 'mono' }, r.path.split('/').pop()), h('span', { className: 'muted mono ellipsis grow' }, ` ${r.path.slice(0, r.path.lastIndexOf('/') + 1)}`), r.changed ? badge('changed', 'done') : ''))
+    h('span', { className: 'mono' }, r.path.split('/').pop()), h('span', { className: 'muted mono ellipsis grow' }, ` ${r.path.slice(0, r.path.lastIndexOf('/') + 1)}`),
+    r.recent ? badge('recent', 'unknown') : '', r.changed ? badge('changed', 'done') : r.related ? badge('related', 'running') : ''))
     : [h('div', { className: 'muted', style: 'padding:8px 12px' }, input.value.trim() ? 'No file matches.' : 'Type a name, a path, or letters of it, for example "fpd".')]));
+  // with no query: the recent files, then the changed files
   const recent = () => {
     let tabs = [];
     try { tabs = JSON.parse(localStorage.getItem(`tabs:${S.id}`) ?? '[]'); } catch {}
-    return [...tabs].reverse().map((path) => ({ path, changed: S.data.files.some((f) => f.path === path) }));
+    const list = [...tabs].reverse().map((path) => ({ path, changed: S.data.files.some((f) => f.path === path), recent: true }));
+    return [...list, ...S.data.files.filter((f) => !tabs.includes(f.path)).map((f) => ({ path: f.path, changed: true }))];
   };
   input.addEventListener('input', () => {
     clearTimeout(timer);
@@ -438,7 +453,7 @@ export function quickOpen() {
   input.focus();
 }
 
-export const app = { S, h, $, api, badge, short, toast, md, go, link, fileData, index, openSource, threadNode, onSelect, showPopover, reload, quickOpen, askDialog, shareDialog };
+export const app = { S, h, $, api, badge, short, toast, md, go, link, fileData, index, openSource, threadNode, onSelect, showPopover, reload, quickOpen, askDialog, shareDialog, lastFile, setLastFile, scrolls };
 
 // live updates
 let pending = null;

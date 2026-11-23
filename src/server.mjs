@@ -167,11 +167,20 @@ export async function startServer({ home, port }) {
       const { review } = reviewOr404(id);
       return { paths: matchPaths(await treeOf(review), query.get('path') ?? '').slice(0, 30) };
     },
-    // quick open: the files at the head that match a query
+    // quick open: the files at the head that match a query; the changed files, then the related ones, come first
     'GET /api/reviews/:id/find': async ({ id }, _, query) => {
-      const { review, files } = reviewOr404(id);
+      const { files } = reviewOr404(id);
+      const review = loadReview(db, id).review;
+      const out = latestOutputs(db, id);
       const changed = new Set(files.map((f) => f.path));
-      return { paths: fuzzyFind(await treeOf(review), query.get('q') ?? '', 50).map((path) => ({ path, changed: changed.has(path) })) };
+      const related = new Set([
+        ...(out.blast?.symbols ?? []).flatMap((s) => [...s.users, ...s.second.flatMap((x) => x.users)].map((u) => u.file)),
+        ...(out.codex?.related_code ?? []).map((x) => x.file),
+        ...(out.codex?.findings ?? []).flatMap((f) => f.walkthrough.map((s) => s.file)),
+      ].filter((p) => !changed.has(p)));
+      const q = query.get('q') ?? '';
+      const paths = q.trim() ? fuzzyFind(await treeOf(review), q, 50, (p) => (changed.has(p) ? 2 : related.has(p) ? 1 : 0)) : [...changed];
+      return { paths: paths.slice(0, 50).map((path) => ({ path, changed: changed.has(path), related: related.has(path) })) };
     },
     // the explorer: the entries of one directory at the head
     'GET /api/reviews/:id/ls': async ({ id }, _, query) => {

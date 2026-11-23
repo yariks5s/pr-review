@@ -301,7 +301,11 @@ function openTabs(app, current) {
         const i = tabs.indexOf(path);
         tabs = tabs.filter((p) => p !== path);
         save();
-        if (path === current) app.go('files', tabs[Math.min(i, tabs.length - 1)] ?? null);
+        if (path === current) {
+          const next = tabs[Math.min(i, tabs.length - 1)] ?? app.S.data.files[0]?.path ?? null;
+          app.setLastFile(next);
+          app.go('files', next);
+        }
         else strip.replaceWith(openTabs(app, current));
       } }, '×')));
   }
@@ -451,6 +455,8 @@ export async function files(app, { refresh }) {
   let [path, target] = S.args;
   const lines = /^L(\d+)(?:-(\d+))?$/.exec(target ?? '');
   const range = lines && [+lines[1], +(lines[2] ?? lines[1])];
+  // the Files tab with no file opens the file that was open last
+  if (!path) path = app.lastFile() ?? undefined;
   // a link from an answer or the blast radius can point at a file that the PR does not change
   if (path && !S.data.files.some((f) => f.path === path)) return outsideFile(app, path, range);
   if (!path || !S.data.files.some((f) => f.path === path)) path = S.data.files[0]?.path;
@@ -480,6 +486,7 @@ export async function files(app, { refresh }) {
     h('div', { className: 'diffwrap' }, host, bar));
   layout(app, treeNode(app, path), gutter(app, 'tree'), center, gutter(app, 'side'), h('aside', { id: 'side' }, h('div', { className: 'empty' }, 'Loading…')));
   Object.assign(ON, { path, style: S.style, head: S.data.review.head, hunk: hunkFromTarget, target });
+  app.setLastFile(path);
   if (f.binary) return host.replaceChildren(h('div', { className: 'empty' }, 'Binary file.'));
 
   const file = await app.fileData(path);
@@ -544,6 +551,15 @@ export async function files(app, { refresh }) {
   selectHunk(hunkFromTarget ?? (range && hunkAt('additions', range[0])?.id) ?? null);
   const goal = hunkFromTarget ? ix.hunks.get(hunkFromTarget).newStart + 2 : range ? range[0] : null;
   if (goal) setTimeout(() => ON.view?.scrollTo(goal), 150);
+  else keepScroll(app, host, path);
+}
+
+// a file opened with no line goes back to where the reviewer left it
+function keepScroll(app, host, path) {
+  const key = `${app.S.id}:${path}`;
+  const top = app.scrolls.get(key);
+  if (top) for (const ms of [120, 400]) setTimeout(() => { if (host.isConnected) host.scrollTop = top; }, ms);
+  setTimeout(() => host.addEventListener('scroll', () => app.scrolls.set(key, host.scrollTop), { passive: true }), 450);
 }
 
 // a file that the PR does not change, at the PR head, in the Files tab
@@ -556,9 +572,10 @@ async function outsideFile(app, path, range) {
       h('span', { className: 'muted' }, `PR head ${app.short(S.data.review.head)}`), h('button', { className: 'small', onclick: () => app.askDialog({ file: path }) }, 'Ask about this file')),
     h('div', { className: 'diffwrap' }, host));
   const side = h('aside', { id: 'side' }, h('h3', {}, 'File'), h('p', { className: 'muted' }, 'The PR does not change this file. The view shows it at the PR head.'),
-    h('p', {}, h('a', { href: app.link('files') }, 'Back to the changed files')), fileQuestions(app, path));
+    h('p', {}, h('a', { href: app.link('files', S.data.files[0]?.path) }, 'Back to the changed files')), fileQuestions(app, path));
   layout(app, treeNode(app, path), gutter(app, 'tree'), center, gutter(app, 'side'), side);
   Object.assign(ON, { path, target: range ? `L${range[0]}` : null });
+  app.setLastFile(path);
   try {
     const { content } = await api('GET', `/api/reviews/${S.id}/source?path=${encodeURIComponent(path)}`);
     if (ON.path !== path) return;
@@ -568,6 +585,7 @@ async function outsideFile(app, path, range) {
       onSelect: app.onSelect,
     });
     if (range) setTimeout(() => ON.view?.scrollTo(range[0]), 150);
+    else keepScroll(app, host, path);
   } catch (err) {
     host.replaceChildren(h('div', { className: 'empty error' }, err.message));
   }

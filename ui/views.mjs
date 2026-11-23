@@ -575,7 +575,17 @@ async function outsideFile(app, path, range) {
 
 // ---------- walkthrough ----------
 
-export async function walkthrough(app) {
+// the question threads on the given files, in a section that can collapse
+function stepQuestions(app, paths) {
+  const list = app.S.data.threads.filter((t) => t.kind === 'code' && t.anchor.ranges.some((r) => paths.includes(r.path)));
+  const node = list.length
+    ? section(app, 'walk-questions', 'Your questions in this step', list.length, list.map((t) => app.threadNode(t)), true)
+    : app.h('div', { className: 'muted', style: 'font-size:12px;margin-top:6px' }, 'Select lines to ask a question. The answer shows next to the code and here.');
+  node.id = 'step-questions';
+  return node;
+}
+
+export async function walkthrough(app, { refresh } = {}) {
   const { S, h, index } = app;
   const ix = index();
   const steps = S.results.story?.steps;
@@ -586,6 +596,13 @@ export async function walkthrough(app) {
   const hunkIds = units.flatMap((u) => u.hunks);
   const paths = [...new Set(hunkIds.map(fileOfHunk))];
   const path = paths.includes(S.args[1]) ? S.args[1] : paths[0];
+  const viewKey = `walk|${n}|${path}|${S.style}|${S.data.review.head}`;
+  // a refresh, for example a new answer, keeps the diff and its scroll position
+  if (refresh && ON.view && ON.viewKey === viewKey && ON.notesFor) {
+    ON.view.setNotes(ON.notesFor());
+    app.$('step-questions')?.replaceWith(stepQuestions(app, paths));
+    return;
+  }
   const host = h('div', { className: 'diffhost' });
   const list = h('div', { className: 'steps' }, steps.map((s, i) => h('div', { className: `step${i === n ? ' on' : ''}`, onclick: () => app.go('walkthrough', i) },
     h('div', {}, h('b', {}, `${i + 1}. `), s.title), s.mechanical ? h('div', { className: 'muted', style: 'font-size:12px' }, 'mechanical, collapsed') : '')));
@@ -594,8 +611,10 @@ export async function walkthrough(app) {
       h('button', { className: 'small', disabled: n === 0, onclick: () => app.go('walkthrough', n - 1) }, '← p'), h('button', { className: 'small', disabled: n === steps.length - 1, onclick: () => app.go('walkthrough', n + 1) }, 'n →')),
     app.md(step.explanation),
     h('div', { className: 'row' }, units.map((u) => h('span', {}, app.badge(u.unit_id, 'unknown'), ' ', u.title, ' ', app.badge(`why: ${u.why_source}`, u.why_source)))),
-    h('div', { className: 'row', style: 'margin-top:6px' }, paths.map((p) => h('button', { className: `small${p === path ? ' primary' : ''}`, onclick: () => app.go('walkthrough', n, p) }, p.split('/').pop()))));
+    h('div', { className: 'row', style: 'margin-top:6px' }, paths.map((p) => h('button', { className: `small${p === path ? ' primary' : ''}`, onclick: () => app.go('walkthrough', n, p) }, p.split('/').pop()))),
+    stepQuestions(app, paths));
   layout(app, list, h('section', { id: 'center' }, explain, h('div', { className: 'diffwrap' }, host)));
+  Object.assign(ON, { viewKey, notesFor: null });
   ON.key = (e) => {
     if (e.key === 'n' && n < steps.length - 1) app.go('walkthrough', n + 1);
     if (e.key === 'p' && n > 0) app.go('walkthrough', n - 1);
@@ -607,18 +626,24 @@ export async function walkthrough(app) {
   const own = f.hunks.filter((hk) => hunkIds.includes(hk.id));
   const mark = 'box-shadow: inset 4px 0 0 light-dark(#8250df, #a371f7)';
   const css = rangeCss(own.flatMap((hk) => [...hk.added.map((l) => ({ side: 'additions', start: l, end: l, css: mark })), ...hk.deleted.map((l) => ({ side: 'deletions', start: l, end: l, css: mark }))]), 'diff', S.style);
-  // one note per unit, at its first changed line in this file
-  const seen = new Set();
-  const notes = own.map((hk) => {
-    const u = ix.unitOf.get(hk.id);
-    if (!u || seen.has(u.unit_id)) return null;
-    seen.add(u.unit_id);
-    return hk.added.length ? { key: hk.id, side: 'additions', line: hk.added[0], u } : { key: hk.id, side: 'deletions', line: hk.deleted[0] ?? hk.oldStart, u };
-  }).filter(Boolean);
+  // one note per unit, at its first changed line in this file, and the questions, drafts and GitHub threads of the file
+  const notesFor = () => {
+    const seen = new Set();
+    const unitNotes = own.map((hk) => {
+      const u = ix.unitOf.get(hk.id);
+      if (!u || seen.has(u.unit_id)) return null;
+      seen.add(u.unit_id);
+      return hk.added.length ? { key: hk.id, side: 'additions', line: hk.added[0], u } : { key: hk.id, side: 'deletions', line: hk.deleted[0] ?? hk.oldStart, u };
+    }).filter(Boolean);
+    return [...unitNotes, ...fileNotes(app, path, file)];
+  };
   ON.view = mountView(host, { kind: 'diff', name: f.path, oldName: f.oldPath ?? f.path, old: file.old, new: file.new }, {
-    style: S.style, css, notes, onSelect: app.onSelect,
-    renderNote: (x) => x ? h('div', { className: 'pr-note step' }, h('div', { className: 'h' }, `${x.u.unit_id} · ${x.u.title} · why: ${x.u.why_source}`), h('div', {}, x.u.what), x.u.why ? h('div', {}, h('b', {}, 'Why: '), x.u.why) : '') : h('div'),
+    style: S.style, css, notes: notesFor(), onSelect: app.onSelect,
+    renderNote: (x) => (x?.u
+      ? h('div', { className: 'pr-note step' }, h('div', { className: 'h' }, `${x.u.unit_id} · ${x.u.title} · why: ${x.u.why_source}`), h('div', {}, x.u.what), x.u.why ? h('div', {}, h('b', {}, 'Why: '), x.u.why) : '')
+      : renderNote(app, x)),
   });
+  ON.notesFor = notesFor;
   if (own[0]) setTimeout(() => ON.view?.scrollTo(own[0].added[0] ?? own[0].newStart), 120);
 }
 
@@ -653,7 +678,7 @@ function suggestionDraft(app, f) {
   return step && { path: step.file, side: 'additions', start: step.lines[0], end: Math.min(step.lines[1] ?? step.lines[0], step.lines[0]), text };
 }
 
-export async function bugs(app) {
+export async function bugs(app, { refresh } = {}) {
   const { S, h, badge, index, api, toast } = app;
   const ix = index();
   const codex = S.results.codex;
@@ -690,7 +715,7 @@ export async function bugs(app) {
   };
   const live = codex.findings.filter((f) => ix.verdict.get(f.id)?.verdict !== 'refuted');
   const refuted = codex.findings.filter((f) => ix.verdict.get(f.id)?.verdict === 'refuted');
-  const listPane = h('div', { className: 'page', style: fid && stepArg != null ? 'flex:0 0 520px;border-right:1px solid var(--line)' : '' }, h('div', { className: 'inner' },
+  const listPane = h('div', { className: 'page', id: 'bug-list', style: fid && stepArg != null ? 'flex:0 0 520px;border-right:1px solid var(--line)' : '' }, h('div', { className: 'inner' },
     live.length ? live.map(card) : h('p', { className: 'muted' }, 'No bugs found.'),
     refuted.length ? h('details', {}, h('summary', {}, `Refuted by the verification (${refuted.length})`), refuted.map(card)) : ''));
   const f = codex.findings.find((x) => x.id === fid);
@@ -702,6 +727,13 @@ export async function bugs(app) {
   // the walkthrough of one finding, one location at a time
   const n = Math.min(Math.max(0, +stepArg), f.walkthrough.length - 1);
   const s = f.walkthrough[n];
+  const viewKey = `bug|${f.id}|${n}|${S.data.review.head}`;
+  // a refresh, for example a new answer, keeps the code view and its scroll position
+  if (refresh && ON.view && ON.viewKey === viewKey && ON.notesFor) {
+    app.$('bug-list')?.replaceWith(listPane);
+    ON.view.setNotes(ON.notesFor());
+    return;
+  }
   const host = h('div', { className: 'diffhost' });
   const stepper = h('div', { className: 'explain' },
     h('div', { className: 'row' }, h('b', { className: 'grow' }, `${f.id} · step ${n + 1} of ${f.walkthrough.length}`),
@@ -709,6 +741,7 @@ export async function bugs(app) {
       h('button', { className: 'small', onclick: () => app.go('bugs', f.id) }, 'Close')),
     h('ol', { style: 'margin:6px 0;padding-left:20px' }, f.walkthrough.map((x, i) => h('li', { style: i === n ? 'font-weight:600' : 'cursor:pointer', onclick: () => app.go('bugs', f.id, i) }, h('span', { className: 'mono' }, `${x.file}:${x.lines.join('-')}`), ' — ', x.explanation))));
   layout(app, listPane, h('section', { id: 'center' }, stepper, h('div', { className: 'diffwrap' }, host)));
+  Object.assign(ON, { viewKey, notesFor: null });
   ON.key = (e) => {
     if (e.key === 'n' && n < f.walkthrough.length - 1) app.go('bugs', f.id, n + 1);
     if (e.key === 'p' && n > 0) app.go('bugs', f.id, n - 1);
@@ -716,12 +749,17 @@ export async function bugs(app) {
   try {
     const { content } = await api('GET', `/api/reviews/${S.id}/source?path=${encodeURIComponent(s.file)}`);
     const [a, b] = [s.lines[0], s.lines[1] ?? s.lines[0]];
+    // the note of the step, and the questions, drafts and GitHub threads on this file
+    const notesFor = () => [{ key: 'step', side: 'additions', line: b, s }, ...fileNotes(app, s.file, { old: '', new: content })];
     ON.view = mountView(host, { kind: 'file', name: s.file, contents: content }, {
       css: rangeCss([{ side: 'additions', start: a, end: b, css: 'background: light-dark(#ffe3e3, #3a1517) !important' }], 'file'),
-      notes: [{ key: 'step', side: 'additions', line: b, s }],
-      renderNote: (x) => x ? h('div', { className: 'pr-note bug' }, h('div', { className: 'h' }, `Step ${n + 1}${x.s.commit ? ` · line from ${app.short(x.s.commit)}` : ''}`), x.s.explanation) : h('div'),
+      notes: notesFor(),
+      renderNote: (x) => (x?.s
+        ? h('div', { className: 'pr-note bug' }, h('div', { className: 'h' }, `Step ${n + 1}${x.s.commit ? ` · line from ${app.short(x.s.commit)}` : ''}`), x.s.explanation)
+        : renderNote(app, x)),
       onSelect: app.onSelect,
     });
+    ON.notesFor = notesFor;
     setTimeout(() => ON.view?.scrollTo(a), 120);
   } catch (err) {
     host.replaceChildren(h('div', { className: 'empty error' }, err.message));

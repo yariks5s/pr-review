@@ -68,7 +68,7 @@ export const STAGES = {
       const churn = await collectChurn(git, data.commits, data.head);
       const ci = github ? await collectCi(gh, source.owner, source.repo, data.commits) : [];
       const title = github?.pr.title ?? `${basename(source.dir)}: ${source.base}..${source.head}`;
-      ctx.saveCollected({ repo, data, hunks, github, extra: { churn, ci }, title });
+      await ctx.saveCollected({ repo, data, hunks, github, extra: { churn, ci }, title });
       return { base: data.base, head: data.head, commits: data.commits.length, files: data.files.length, hunks: [...hunks.values()].reduce((n, h) => n + h.hunks.length, 0) };
     },
   },

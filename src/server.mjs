@@ -5,7 +5,7 @@ import { gunzipSync } from 'node:zlib';
 import { json, now, openDb } from './db.mjs';
 import { APP, loadConfig, loadPipelines } from './config.mjs';
 import { gitIn, run } from './git.mjs';
-import { latestOutputs, loadReview, Pipelines } from './pipeline.mjs';
+import { latestOutputs, loadReview, outputHeads, Pipelines } from './pipeline.mjs';
 import { QUICK, Questions } from './qa.mjs';
 import { buildReport, reportHtml, reportJson, reportMarkdown, reportName } from './report.mjs';
 import { exportDrafts } from './github.mjs';
@@ -104,6 +104,7 @@ export async function startServer({ home, port }) {
         viewed: db.prepare('SELECT hash FROM viewed WHERE review_key = ?').all(review.key).map((r) => r.hash),
         drafts: db.prepare('SELECT * FROM draft WHERE review_id = ? ORDER BY id').all(id),
         threads: db.prepare('SELECT id FROM thread WHERE review_id = ? ORDER BY id').all(id).map((t) => questions.thread(t.id)),
+        heads: outputHeads(db, id),
         run: run && { ...run, stages: db.prepare('SELECT id, stage, status, backend, model, calls, tokens_in, tokens_out, cost_usd, started_at, finished_at, error FROM stage_run WHERE run_id = ? ORDER BY id').all(run.id) },
       };
     },
@@ -279,7 +280,8 @@ export async function startServer({ home, port }) {
     },
     'PUT /api/drafts/:id': ({ id }, body) => {
       need(db.prepare('SELECT id FROM draft WHERE id = ? AND exported_at IS NULL').get(id), 'no such draft, or it is exported');
-      db.prepare('UPDATE draft SET body = ? WHERE id = ?').run(String(body.text ?? '').trim(), id);
+      // the reviewer checked the draft against the new code
+      db.prepare('UPDATE draft SET body = ?, outdated = NULL WHERE id = ?').run(String(body.text ?? '').trim(), id);
       return db.prepare('SELECT * FROM draft WHERE id = ?').get(id);
     },
     'DELETE /api/drafts/:id': ({ id }) => {

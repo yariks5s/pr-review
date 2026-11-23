@@ -23,6 +23,11 @@ export async function exportDrafts(db, config, review, files) {
   if (!review.source.number) throw Object.assign(new Error('a local review has no GitHub pull request'), { status: 400 });
   const drafts = db.prepare('SELECT * FROM draft WHERE review_id = ? AND exported_at IS NULL ORDER BY path, end_line').all(review.id);
   if (!drafts.length) throw Object.assign(new Error('there are no drafts to export'), { status: 400 });
+  const outdated = drafts.filter((d) => d.outdated);
+  if (outdated.length) {
+    const list = outdated.map((d) => `${d.path}:${d.start_line}-${d.end_line}`).join(', ');
+    throw Object.assign(new Error(`The code of these drafts changed after you wrote them. Edit or delete them: ${list}`), { status: 400 });
+  }
   const { comments, outside } = draftComments(drafts, files);
   if (outside.length) {
     const list = outside.map((d) => `${d.path}:${d.start_line}-${d.end_line}`).join(', ');

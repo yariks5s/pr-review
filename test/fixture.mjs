@@ -59,5 +59,11 @@ export function makeFixture() {
   write('a.txt', ['a1-master', 'a2', 'a3-pr', 'a4', 'a5', 'a6', 'a8']); // deletes a9
   commit('c5', 'pr: move c to moved, change c2, delete a9');
 
-  return { dir, sha, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+  // a new commit on pr: {name: lines}
+  const push = (files, message) => {
+    for (const [name, content] of Object.entries(files)) write(name, content);
+    commit(message, message);
+    return sha[message];
+  };
+  return { dir, sha, push, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }

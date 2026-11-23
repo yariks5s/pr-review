@@ -10,6 +10,7 @@ import { makeSources } from './evidence.mjs';
 import { runAgent } from './agents.mjs';
 import { writeBundle, writeStageOutput } from './bundle.mjs';
 import { STAGES } from './stages.mjs';
+import { applyAnchors, planAnchors } from './anchors.mjs';
 
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const DONE = ['done', 'cached'];
@@ -48,10 +49,30 @@ export function loadReview(db, id) {
   return { review, files };
 }
 
-// stage -> output of the newest successful run
+const NEWEST = `SELECT stage, output, head FROM stage_run WHERE id IN (SELECT MAX(id) FROM stage_run WHERE review_id = ? AND status IN ('done', 'cached') GROUP BY stage)`;
+
+// stage -> output of the newest successful run; an output of an older head loses the hunks that the diff does not have now
 export function latestOutputs(db, reviewId) {
-  const rows = db.prepare(`SELECT stage, output FROM stage_run WHERE id IN (SELECT MAX(id) FROM stage_run WHERE review_id = ? AND status IN ('done', 'cached') GROUP BY stage)`).all(reviewId);
-  return Object.fromEntries(rows.map((r) => [r.stage, json(r.output)]));
+  const out = Object.fromEntries(db.prepare(NEWEST).all(reviewId).map((r) => [r.stage, json(r.output)]));
+  return fitToDiff(out, new Set(db.prepare('SELECT hunks FROM file WHERE review_id = ?').all(reviewId).flatMap((f) => json(f.hunks).map((h) => h.id))));
+}
+
+// stage -> the head of its newest successful output
+export const outputHeads = (db, reviewId) => Object.fromEntries(db.prepare(NEWEST).all(reviewId).map((r) => [r.stage, r.head]));
+
+// the outputs with only the hunks in `ids`, and the units and steps that still have hunks
+export function fitToDiff(out, ids) {
+  const r = { ...out };
+  if (r.units) {
+    const units = r.units.units.map((u) => ({ ...u, hunks: u.hunks.filter((h) => ids.has(h)) })).filter((u) => u.hunks.length);
+    const has = new Set(units.map((u) => u.unit_id));
+    r.units = { ...r.units, units };
+    if (r.story) r.story = { ...r.story, steps: r.story.steps.map((s) => ({ ...s, units: s.units.filter((u) => has.has(u)) })).filter((s) => s.units.length) };
+    if (r.scope) r.scope = { ...r.scope, not_mentioned: r.scope.not_mentioned.filter((x) => has.has(x.unit_id)), unrelated: r.scope.unrelated.filter((x) => has.has(x.unit_id)) };
+  }
+  if (r.risk) r.risk = { ...r.risk, hunks: r.risk.hunks.filter((x) => ids.has(x.hunk_id)) };
+  if (r.summary) r.summary = { ...r.summary, top_risks: r.summary.top_risks.map((x) => ({ ...x, hunks: x.hunks.filter((h) => ids.has(h)) })) };
+  return r;
 }
 
 export const repoName = (review) => (review.source.number ? `${review.source.owner}/${review.source.repo}` : `local:${review.source.dir}`);
@@ -161,7 +182,7 @@ export class Pipelines {
       const prev = !force && inputHash && db.prepare(`SELECT output FROM stage_run WHERE review_id = ? AND stage = ? AND input_hash = ? AND status IN ('done', 'cached') ORDER BY id DESC LIMIT 1`).get(reviewId, name, inputHash);
       if (prev) {
         results[name] = { status: 'cached', output: json(prev.output) };
-        updateRow(name, { status: 'cached', output: prev.output, finished_at: now() });
+        updateRow(name, { status: 'cached', output: prev.output, finished_at: now(), head: state.review.head });
       } else {
         const usage = { calls: 0, tokens_in: 0, tokens_out: 0, cost_usd: null };
         const trace = { messages: [], reads: [], commands: [] };
@@ -174,8 +195,8 @@ export class Pipelines {
           get provenance() { return output('provenance') ?? {}; },
           output,
           progress: (text) => showProgress(`${name}: ${text}`),
-          saveCollected: (data) => {
-            this.saveCollected(reviewId, data);
+          saveCollected: async (data) => {
+            await this.saveCollected(reviewId, data);
             state = loadReview(db, reviewId);
           },
           worktree: () => (worktree ??= ensureWorktree(db, this.home, config, state.review)),
@@ -224,7 +245,7 @@ export class Pipelines {
         try {
           const out = await def.run(ctx);
           results[name] = { status: 'done', output: out };
-          updateRow(name, { status: 'done', output: JSON.stringify(out), finished_at: now(), ...usage, trace: JSON.stringify(trace), events_path: existsSync(eventsPath) ? eventsPath : null });
+          updateRow(name, { status: 'done', output: JSON.stringify(out), finished_at: now(), head: state.review.head, ...usage, trace: JSON.stringify(trace), events_path: existsSync(eventsPath) ? eventsPath : null });
         } catch (err) {
           const cancelled = err instanceof Cancelled;
           results[name] = { status: cancelled ? 'cancelled' : 'failed', error: err.message };
@@ -251,8 +272,12 @@ export class Pipelines {
     this.setReview(reviewId, { status, progress: null, error });
   }
 
-  saveCollected(reviewId, { repo, data, hunks, github, extra, title }) {
+  async saveCollected(reviewId, { repo, data, hunks, github, extra, title }) {
     const db = this.db;
+    const { review: old, files: oldFiles } = loadReview(db, reviewId);
+    const from = { base: old.base, head: old.head }, to = { base: data.base, head: data.head };
+    const oldPath = (p) => oldFiles.find((f) => f.path === p)?.oldPath ?? p;
+    const anchors = old.head && (from.base !== to.base || from.head !== to.head) ? await planAnchors(db, gitIn(repo.repoDir), reviewId, from, to, oldPath) : null;
     db.exec('BEGIN');
     try {
       db.prepare('DELETE FROM file WHERE review_id = ?').run(reviewId);
@@ -260,6 +285,7 @@ export class Pipelines {
       for (const f of data.files) insert.run(reviewId, f.path, f.oldPath, f.status, f.additions, f.deletions, +f.binary, JSON.stringify(hunks.get(f.path).hunks));
       db.prepare('UPDATE review SET title = ?, repo_dir = ?, base_ref = ?, base = ?, head = ?, commits = ?, github = ?, extra = ? WHERE id = ?').run(
         title, repo.repoDir, repo.baseRef, data.base, data.head, JSON.stringify(data.commits), github && JSON.stringify(github), JSON.stringify(extra), reviewId);
+      if (anchors) applyAnchors(db, anchors);
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');

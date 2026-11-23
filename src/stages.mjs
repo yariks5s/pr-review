@@ -106,30 +106,49 @@ export const STAGES = {
     async run(ctx) {
       const hunks = textFiles(ctx).flatMap((f) => f.hunks);
       const byId = new Map(hunks.map((h) => [h.id, h]));
-      const res = await ctx.agent({ prompt: ctx.prompt('units', { hunk_count: hunks.length }), schema: SCHEMAS.units });
-      const seen = new Set();
-      const units = [];
-      const dropped = [];
-      for (const u of res.output.units) {
+      // after a push: the units of the older head keep their hunks that did not change, and the model places only the new hunks
+      const prev = ctx.previous('units');
+      const units = (prev?.units ?? []).map((u) => ({ ...u }));
+      const dropped = (prev?.dropped_evidence ?? []).filter((d) => units.some((u) => u.unit_id === d.unit_id));
+      const seen = new Set(units.flatMap((u) => u.hunks));
+      const fresh = hunks.filter((h) => !seen.has(h.id));
+      let cards = [];
+      if (!units.length) cards = (await ctx.agent({ prompt: ctx.prompt('units', { hunk_count: hunks.length }), schema: SCHEMAS.units })).output.units;
+      else if (fresh.length) {
+        const list = units.map((u) => `${u.unit_id}  ${u.title}: ${u.what}`).join('\n');
+        cards = (await ctx.agent({ prompt: ctx.prompt('units-update', { units: list, hunks: fresh.map(hunkLine).join('\n'), hunk_count: fresh.length }), schema: SCHEMAS.units })).output.units;
+      }
+      const old = new Set(units.map((u) => u.unit_id));
+      // the number of the last unit, also of the units that a push removed, so that an id is never used again
+      const num = (u) => +/^U(\d+)$/.exec(u.unit_id)?.[1] || 0;
+      let next = Math.max(prev?.last_unit ?? 0, ...units.map(num));
+      for (const u of cards) {
         const own = u.hunks.filter((id) => byId.has(id) && !seen.has(id));
         own.forEach((id) => seen.add(id));
         if (!own.length) continue;
+        // a new unit of an update must not take the id of an old one
+        const unit_id = !old.size || old.has(u.unit_id) ? u.unit_id : `U${++next}`;
         const { kept, dropped: bad } = await filterEvidence(ctx.sources(), u.evidence);
-        dropped.push(...bad.map((b) => ({ unit_id: u.unit_id, ...b })));
+        dropped.push(...bad.map((b) => ({ unit_id, ...b })));
         // a "stated" motivation needs a quote of the author that passes the check
         const authorQuote = kept.some((e) => e.type !== 'code');
         const why_source = u.why_source === 'stated' && !authorQuote ? (u.why ? 'inferred' : 'unknown') : u.why_source;
-        units.push({ ...u, hunks: own, evidence: kept, why_source, downgraded: why_source !== u.why_source });
+        const card = { ...u, unit_id, evidence: kept, why_source, downgraded: why_source !== u.why_source };
+        const i = units.findIndex((x) => x.unit_id === unit_id);
+        if (i >= 0) units[i] = { ...card, hunks: [...units[i].hunks, ...own] };
+        else units.push({ ...card, hunks: own });
       }
       const missing = hunks.filter((h) => !seen.has(h.id)).map((h) => h.id);
       if (missing.length) {
-        units.push({
+        const rest = units.find((u) => u.unit_id === 'U-rest');
+        if (rest) rest.hunks = [...rest.hunks, ...missing];
+        else units.push({
           unit_id: 'U-rest', title: 'Hunks that the model did not group', what: 'The model did not put these hunks in a unit.',
           why: null, why_source: 'unknown', evidence: [], kind: 'logic', hunks: missing, questions_for_author: [], downgraded: false,
         });
       }
       for (const u of units) u.responds_to_review = respondsToReview(ctx, u, byId);
-      return { units, dropped_evidence: dropped };
+      return { units, dropped_evidence: dropped, last_unit: Math.max(next, ...units.map(num)) };
     },
   },
 
@@ -138,7 +157,10 @@ export const STAGES = {
     async run(ctx) {
       const units = ctx.output('units').units;
       const ids = new Set(units.map((u) => u.unit_id));
-      const res = await ctx.agent({ prompt: ctx.prompt('story', {}), schema: SCHEMAS.story });
+      // after a push with no new unit, the steps stay as the reviewer knows them
+      const prev = ctx.previous('story');
+      const kept = prev && units.every((u) => prev.steps.some((x) => x.units.includes(u.unit_id)));
+      const res = kept ? { output: prev } : await ctx.agent({ prompt: ctx.prompt('story', {}), schema: SCHEMAS.story });
       const placed = new Set();
       const steps = [];
       for (const s of res.output.steps) {

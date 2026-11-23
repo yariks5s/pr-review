@@ -194,6 +194,11 @@ export class Pipelines {
           get git() { return gitIn(state.review.repo_dir); },
           get provenance() { return output('provenance') ?? {}; },
           output,
+          // the output of an older head, for a stage that updates it; a forced run starts again
+          previous: (stage) => {
+            const head = outputHeads(db, reviewId)[stage];
+            return !force && head && head !== state.review.head ? latestOutputs(db, reviewId)[stage] ?? null : null;
+          },
           progress: (text) => showProgress(`${name}: ${text}`),
           saveCollected: async (data) => {
             await this.saveCollected(reviewId, data);

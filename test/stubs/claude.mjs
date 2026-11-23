@@ -29,6 +29,12 @@ if (task.startsWith('describe each changed file')) {
       kind: 'logic', hunks, questions_for_author: [],
     })),
   };
+} else if (task.startsWith('place the new hunks')) {
+  // the first new hunk joins the first unit, the others make a new unit
+  const first = prompt.split('The current units:\n')[1].split(/\s/)[0];
+  const fresh = listIds(/New hunks \(.*\):\n/);
+  const card = (unit_id, hunks) => ({ unit_id, title: `update ${unit_id}`, what: 'stub update', why: null, why_source: 'unknown', evidence: [], kind: 'logic', hunks, questions_for_author: [] });
+  output = { units: [card(first, fresh.slice(0, 1)), ...(fresh.length > 1 ? [card('N1', fresh.slice(1))] : [])] };
 } else if (task.startsWith('write a story')) {
   output = { steps: read('stage-units.json').units.slice(0, -1).map((u) => ({ title: u.title, explanation: 'stub', units: [u.unit_id] })) };
 } else if (task.startsWith('tell how the author')) {

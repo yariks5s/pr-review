@@ -44,3 +44,16 @@ test('the app sees a new push before the analysis gets it', async () => {
   assert.deepEqual(upstream, { head: pushed, newer: true });
   assert.deepEqual(await t.get(`/api/reviews/${id}/upstream`), { head: pushed, newer: false });
 });
+
+test('a push with no new unit keeps the story and asks no model for it', async () => {
+  const story0 = (await t.get(`/api/reviews/${id}/results`)).story;
+  const calls = t.calls().length;
+  await t.api('POST', `/api/reviews/${id}/run`, { pipeline: 'full' });
+  await t.waitDone(id);
+  const tasks = t.calls().slice(calls).map((c) => c.task ?? '');
+  assert.ok(tasks.some((x) => x.startsWith('place the new hunks')));
+  assert.ok(!tasks.some((x) => x.startsWith('write a story')));
+  const res = await t.get(`/api/reviews/${id}/results`);
+  assert.deepEqual(res.story.steps.map((s) => s.title), story0.steps.map((s) => s.title));
+  assert.deepEqual(res.story.steps.flatMap((s) => s.units).sort(), res.units.units.map((u) => u.unit_id).sort());
+});

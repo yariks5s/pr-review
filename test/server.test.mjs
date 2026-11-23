@@ -40,6 +40,8 @@ test('init of a local review analyzes it and serves the files with provenance', 
   assert.equal(file.old, 'c1\nc2\nc3\nc4\nc5\n');
   assert.equal(file.new, 'c1\nc2-pr\nc3\nc4\nc5\n');
   assert.deepEqual(file.provenance, { additions: [[2, 2, fx.sha.c5]], deletions: [[2, 2, fx.sha.c5]] });
+  // the walkthrough builds the diff of some hunks from their lines
+  assert.deepEqual(file.lines['moved.txt#1'], [' c1', '-c2', '+c2-pr', ' c3', ' c4', ' c5']);
 
   const added = await get(`/api/reviews/${id}/file?path=new.txt`);
   assert.equal(added.old, '');

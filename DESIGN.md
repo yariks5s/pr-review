@@ -90,6 +90,9 @@ On PR #132815 the answers take 20-130 ms, and about 3 s when a `git grep` over t
 
 - Syntax highlighting runs in a pool of web workers (`vendor/README.md`). The page shows the plain text at once, and the colors arrive later.
 - Each text gets a cache key from its name and a hash of its content. So a second view of the same file uses the cached highlighting and opens in about 30 ms.
+- The workers use the Oniguruma WASM engine (`preferredHighlighter: 'shiki-wasm'`). It highlights a C++ file of 8400 lines in 4.5 s; the JavaScript regex engine takes 12.6 s.
+- After a file opens, the workers highlight the next 2 files in the background. After a walkthrough step opens, they highlight 2 files of the next step. The pool runs its tasks in order, so the app does not queue more.
+- A walkthrough step shows a file with hunks in several steps as a patch of its own hunks only. A patch has no unchanged lines to expand.
 - A link to a line outside the hunks opens the whole file (`expandUnchanged`), because the collapsed context does not render that line.
 
 ## Safety

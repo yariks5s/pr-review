@@ -1,12 +1,12 @@
 // one CodeView with one item: a diff or a whole file
-import { CodeView, parseDiffFromFile } from '/vendor/pierre-diffs.mjs';
+import { CodeView, parseDiffFromFile, processFile } from '/vendor/pierre-diffs.mjs';
 import { getOrCreateWorkerPoolSingleton } from '/vendor/pierre-diffs-worker.mjs';
 
 const THEME = { dark: 'pierre-dark', light: 'pierre-light' };
 // syntax highlighting runs in web workers, so a large file does not block the page
 const workers = getOrCreateWorkerPoolSingleton({
   poolOptions: { workerFactory: () => new Worker('/vendor/pierre-worker.js', { type: 'module' }), poolSize: Math.min(4, navigator.hardwareConcurrency || 2) },
-  highlighterOptions: { theme: THEME },
+  highlighterOptions: { theme: THEME, preferredHighlighter: 'shiki-wasm' },
 });
 
 export const commitColor = (i) => `hsl(${(i * 137.5) % 360} 62% 50%)`;
@@ -28,6 +28,17 @@ function hash53(str) {
 
 // the worker pool caches the highlighted result by this key, so a second view of the same text is fast
 const contents = (name, text) => ({ name, contents: text, cacheKey: `${name}:${text.length}:${hash53(text)}` });
+
+// a patch has no unchanged lines to expand, so it shows only its hunks
+const diffOf = (item) => (item.patch != null
+  ? processFile(item.patch, { cacheKey: `${item.name}:patch:${item.patch.length}:${hash53(item.patch)}`, isGitDiff: true })
+  : parseDiffFromFile(contents(item.oldName ?? item.name, item.old), contents(item.name, item.new)));
+
+// highlights diff items in the idle time, so that a later view of them is fast
+// the pool runs its tasks in order, so the callers give only the next few items
+export function prefetch(items) {
+  for (const item of items) requestIdleCallback(() => workers.primeDiffHighlightCache(diffOf(item)), { timeout: 2000 });
+}
 
 // the CSS selectors for line `n` on `side` ("additions" = new file, "deletions" = old file)
 export function lineSelectors(side, n, kind, style) {
@@ -55,7 +66,7 @@ export function rangeCss(ranges, kind, style) {
 }
 
 // one CodeView with one or more items of one kind: diffs, or whole files
-// item: {kind: 'diff', name, oldName, old, new} or {kind: 'file', name, contents}
+// item: {kind: 'diff', name, oldName, old, new}, {kind: 'diff', name, patch} for some hunks only, or {kind: 'file', name, contents}
 // opts: {style, css, expand, notes: [{file?, side, line, key, ...}], renderNote(note), onLineEnter, onLineLeave, onLineClick, onSelect}
 // a note without `file` belongs to the first item
 export function mountView(host, itemOrItems, opts) {
@@ -97,7 +108,7 @@ export function mountView(host, itemOrItems, opts) {
   const annotations = (id) => notes.filter((n) => (n.file ?? first) === id).map((n) => ({ side: n.side, lineNumber: n.line, metadata: { key: n.key } }));
   const build = (item) => item.kind === 'file'
     ? { id: item.name, type: 'file', file: contents(item.name, item.contents), annotations: annotations(item.name), version }
-    : { id: item.name, type: 'diff', fileDiff: parseDiffFromFile(contents(item.oldName ?? item.name, item.old), contents(item.name, item.new)), annotations: annotations(item.name), version };
+    : { id: item.name, type: 'diff', fileDiff: diffOf(item), annotations: annotations(item.name), version };
   viewer.setup(host);
   viewer.setItems(items.map(build));
   const splitter = kind === 'diff' && style === 'split' ? addSplitter(host) : null;

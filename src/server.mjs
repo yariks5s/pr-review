@@ -28,7 +28,7 @@ const VENDOR = new Map([
   ['/node/tty.mjs', 'node_tty.mjs'],
   ['/node/async_hooks.mjs', 'node_async_hooks.mjs'],
 ]);
-const UI = new Set(['app.mjs', 'views.mjs', 'diff.mjs', 'style.css']);
+const UI = new Set(['app.mjs', 'views.mjs', 'diff.mjs', 'steps.mjs', 'style.css']);
 const SUMMARY = 'id, key, status, progress, error, title, base, head, updated_at';
 
 class HttpError extends Error {
@@ -128,6 +128,7 @@ export async function startServer({ home, port }) {
         old: f.status === 'A' || f.binary ? '' : await show(review.base, f.oldPath ?? f.path),
         new: f.status === 'D' || f.binary ? '' : await show(review.head, f.path),
         provenance: latestOutputs(db, id).provenance?.[f.path] ?? { additions: [], deletions: [] },
+        lines: Object.fromEntries(f.hunks.map((hk) => [hk.id, hk.lines])),
       };
     },
     // any file of the repository at the head or the base, for the full-file viewer

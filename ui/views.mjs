@@ -1,5 +1,6 @@
 // the tabs of a review page
-import { commitColor, mountView, rangeCss, riskColor } from './diff.mjs';
+import { commitColor, mountView, prefetch, rangeCss, riskColor } from './diff.mjs';
+import { patchOf, splitByStep } from './steps.mjs';
 
 const ON = { view: null, key: null }; // the current diff view and the key handler of the tab
 
@@ -527,6 +528,8 @@ export async function files(app, { refresh }) {
     },
     onSelect: app.onSelect,
   });
+  const fi = S.data.files.indexOf(f);
+  for (const next of S.data.files.slice(fi + 1).filter((x) => x.hunks.length && !x.binary).slice(0, 2)) app.fileData(next.path).then((d) => prefetch([{ kind: 'diff', name: next.path, oldName: next.oldPath ?? next.path, old: d.old, new: d.new }]));
   // the risk bar: one segment per hunk at its position in the new file
   const total = Math.max(1, file.new.split('\n').length, file.old.split('\n').length);
   for (const hk of f.hunks) {
@@ -599,6 +602,22 @@ export function lastWalk(app) {
   try { return JSON.parse(localStorage.getItem(walkKey(app)) ?? 'null'); } catch { return null; }
 }
 
+// the files of step `n`
+function stepPaths(app, n) {
+  const { S } = app;
+  const hunkIds = S.results.story.steps[n].units.flatMap((id) => S.results.units.units.find((u) => u.unit_id === id)?.hunks ?? []);
+  return [...new Set(hunkIds.map(fileOfHunk))].filter((p) => S.data.files.some((x) => x.path === p));
+}
+
+// the diff of the hunks of `f` in step `n`: a file with hunks in several steps shows in each only the hunks of that step
+function stepItem(app, n, f, file) {
+  const { S } = app;
+  const { own, total } = splitByStep(f, n, S.results.units.units, S.results.story.steps);
+  return own.length < total
+    ? { kind: 'diff', name: f.path, patch: patchOf({ ...f, hunks: f.hunks.map((hk) => ({ ...hk, lines: file.lines[hk.id] })) }, own) }
+    : { kind: 'diff', name: f.path, oldName: f.oldPath ?? f.path, old: file.old, new: file.new };
+}
+
 export async function walkthrough(app, { refresh } = {}) {
   const { S, h, index } = app;
   const ix = index();
@@ -609,8 +628,7 @@ export async function walkthrough(app, { refresh } = {}) {
   const n = Math.min(Math.max(0, +(args[0] ?? 0)), steps.length - 1);
   const step = steps[n];
   const units = step.units.map((id) => S.results.units.units.find((u) => u.unit_id === id)).filter(Boolean);
-  const hunkIds = units.flatMap((u) => u.hunks);
-  const paths = [...new Set(hunkIds.map(fileOfHunk))];
+  const paths = stepPaths(app, n);
   // "*" shows all files of the step in one view
   const all = args[1] === '*' && paths.length > 1;
   const path = all ? '*' : paths.includes(args[1]) ? args[1] : paths[0];
@@ -624,6 +642,13 @@ export async function walkthrough(app, { refresh } = {}) {
   const list = h('div', { className: 'steps' }, steps.map((s, i) => h('div', { className: `step${i === n ? ' on' : ''}`, onclick: () => app.go('walkthrough', i) },
     h('div', {}, h('b', {}, `${i + 1}. `), s.title), s.mechanical ? h('div', { className: 'muted', style: 'font-size:12px' }, 'mechanical, collapsed') : '')));
   const chip = (target, label, title) => h('button', { className: `small${target === path ? ' primary' : ''}`, title, onclick: () => app.go('walkthrough', n, target) }, label);
+  const split = new Map(paths.map((p) => [p, splitByStep(S.data.files.find((x) => x.path === p), n, S.results.units.units, steps)]));
+  const partial = (p) => split.get(p).own.length < split.get(p).total;
+  const fileChip = (p) => chip(p, partial(p) ? `${p.split('/').pop()} (${split.get(p).own.length} of ${split.get(p).total} hunks)` : p.split('/').pop(), p);
+  const rest = (p) => h('div', { className: 'muted', style: 'font-size:12px' },
+    `${p.split('/').pop()}: this step shows ${split.get(p).own.length} of ${split.get(p).total} hunks.`,
+    split.get(p).otherSteps.length ? [' The other hunks are in ', split.get(p).otherSteps.map((i, j) => [j ? ', ' : '', h('a', { onclick: () => app.go('walkthrough', i, p), title: steps[i].title }, `step ${i + 1}`)]), '.'] : '',
+    ' ', h('a', { onclick: () => app.go('files', p) }, 'Whole diff'));
   const explain = h('div', { className: 'explain' },
     h('div', { className: 'row' }, h('b', { className: 'grow' }, `Step ${n + 1} of ${steps.length}: ${step.title}`),
       h('button', { className: 'small', disabled: n === 0, onclick: () => app.go('walkthrough', n - 1) }, '← p'), h('button', { className: 'small', disabled: n === steps.length - 1, onclick: () => app.go('walkthrough', n + 1) }, 'n →')),
@@ -631,7 +656,8 @@ export async function walkthrough(app, { refresh } = {}) {
     h('div', { className: 'row' }, units.map((u) => h('span', {}, app.badge(u.unit_id, 'unknown'), ' ', u.title, ' ', app.badge(`why: ${u.why_source}`, u.why_source)))),
     h('div', { className: 'row', style: 'margin-top:6px' },
       paths.length > 1 ? chip('*', `All files (${paths.length})`, 'Show all files of this step one below the other') : '',
-      paths.map((p) => chip(p, p.split('/').pop(), p))));
+      paths.map(fileChip)),
+    shown.filter(partial).map(rest));
   layout(app, list, h('section', { id: 'center' }, explain, h('div', { className: 'diffwrap' }, host)));
   Object.assign(ON, { viewKey, notesFor: null });
   ON.key = (e) => {
@@ -643,12 +669,9 @@ export async function walkthrough(app, { refresh } = {}) {
 
   const loaded = await Promise.all(shown.map(async (p) => ({ f: S.data.files.find((x) => x.path === p), file: await app.fileData(p) })));
   if (ON.viewKey !== viewKey) return;
-  const mark = 'box-shadow: inset 4px 0 0 light-dark(#8250df, #a371f7)';
-  const own = loaded.map(({ f }) => f.hunks.filter((hk) => hunkIds.includes(hk.id)));
-  const css = rangeCss(loaded.flatMap(({ f }, i) => own[i].flatMap((hk) => [
-    ...hk.added.map((l) => ({ side: 'additions', start: l, end: l, css: mark, file: all ? f.path : undefined })),
-    ...hk.deleted.map((l) => ({ side: 'deletions', start: l, end: l, css: mark, file: all ? f.path : undefined })),
-  ])), 'diff', S.style);
+  const own = loaded.map(({ f }) => f.hunks.filter((hk) => split.get(f.path).own.includes(hk.id)));
+  // a note outside the shown hunks has no line to stay at
+  const visible = (i, x) => !partial(loaded[i].f.path) || own[i].some((hk) => { const [a, b] = lineRange(hk, x.side); return x.line >= a && x.line <= b; });
   // per file: one note per unit at its first changed line, then the questions, drafts and GitHub threads
   const notesFor = () => loaded.flatMap(({ f, file }, i) => {
     const seen = new Set();
@@ -658,15 +681,19 @@ export async function walkthrough(app, { refresh } = {}) {
       seen.add(u.unit_id);
       return hk.added.length ? { key: hk.id, side: 'additions', line: hk.added[0], u } : { key: hk.id, side: 'deletions', line: hk.deleted[0] ?? hk.oldStart, u };
     }).filter(Boolean);
-    return [...unitNotes, ...fileNotes(app, f.path, file)].map((x) => ({ ...x, file: f.path, key: `${f.path}|${x.key}` }));
+    return [...unitNotes, ...fileNotes(app, f.path, file).filter((x) => visible(i, x))].map((x) => ({ ...x, file: f.path, key: `${f.path}|${x.key}` }));
   });
-  ON.view = mountView(host, loaded.map(({ f, file }) => ({ kind: 'diff', name: f.path, oldName: f.oldPath ?? f.path, old: file.old, new: file.new })), {
-    style: S.style, css, notes: notesFor(), onSelect: app.onSelect,
+  ON.view = mountView(host, loaded.map(({ f, file }) => stepItem(app, n, f, file)), {
+    style: S.style, notes: notesFor(), onSelect: app.onSelect,
     renderNote: (x) => (x?.u
       ? h('div', { className: 'pr-note step' }, h('div', { className: 'h' }, `${x.u.unit_id} · ${x.u.title} · why: ${x.u.why_source}`), h('div', {}, x.u.what), x.u.why ? h('div', {}, h('b', {}, 'Why: '), x.u.why) : '')
       : renderNote(app, x)),
   });
   ON.notesFor = notesFor;
+  if (n + 1 < steps.length) for (const p of stepPaths(app, n + 1).slice(0, 2)) {
+    const f = S.data.files.find((x) => x.path === p);
+    if (!f.binary) app.fileData(p).then((d) => prefetch([stepItem(app, n + 1, f, d)]));
+  }
   // back to the place where the reviewer left this step, else the first marked line
   const key = `${S.id}:walk:${n}:${path}`;
   if (app.scrolls.get(key)) keepScroll(app, host, `walk:${n}:${path}`);

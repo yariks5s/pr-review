@@ -304,11 +304,12 @@ function renderNotice() {
     try { await api('POST', `/api/reviews/${S.id}/run`, { pipeline: S.data.run?.pipeline.split(':')[0] ?? 'full' }); S.upstream = null; } catch (err) { toast(err.message); }
   } }, label);
   const parts = [];
-  if (S.upstream?.newer && !busy) parts.push(h('div', {}, h('b', {}, 'New commits'), ` since the analysis: ${short(r.head)} → ${short(S.upstream.head)}.`, update('Update the analysis')));
+  const newer = S.upstream?.newer && !busy;
+  if (newer) parts.push(h('div', {}, h('b', {}, 'New commits'), ` since the analysis: ${short(r.head)} → ${short(S.upstream.head)}.`, update('Update the analysis')));
   if (S.upstream?.error) parts.push(h('div', { className: 'muted' }, `Cannot check for new commits: ${S.upstream.error}`));
   if (stale.length) {
     const heads = [...new Set(stale.map(([, head]) => short(head)))].join(', ');
-    parts.push(h('div', {}, `${busy ? 'Updating' : 'Not updated'}: ${stale.map(([s]) => s).join(', ')} ${stale.length === 1 ? 'is' : 'are'} from ${heads}. They show only the hunks that did not change.`, busy ? '' : update('Analyze again')));
+    parts.push(h('div', { title: stale.map(([s]) => s).join(', ') }, `${busy ? 'Updating' : 'Not updated'}: ${stale.length} ${stale.length === 1 ? 'result is' : 'results are'} from ${heads}. They show only the hunks that did not change.`, busy || newer ? '' : update('Analyze again')));
   }
   $('notice').hidden = !parts.length;
   $('notice').replaceChildren(...parts);

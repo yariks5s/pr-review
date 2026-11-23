@@ -34,6 +34,12 @@ test('old results keep the hunks that did not change, and lose the others', () =
   assert.ok(results.story.steps.every((s) => s.units.length && s.units.every((u) => units.has(u))));
 });
 
+test('the line provenance of an older head is not shown', async () => {
+  const file = await t.get(`/api/reviews/${id}/file?path=a.txt`);
+  assert.deepEqual(file.provenance, { additions: [], deletions: [] });
+  assert.equal(review.heads.provenance, old.review.head);
+});
+
 test('the review tells the head of each result', () => {
   assert.notEqual(review.review.head, old.review.head);
   assert.equal(review.heads.collect, review.review.head);

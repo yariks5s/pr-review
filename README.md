@@ -60,7 +60,7 @@ The app checks each quote of the AI against its source and drops the quotes that
 - **Walkthrough**: the story step by step over the diff (`n`, `p`). "All files" shows all files of a step one below the other. A file with hunks in several steps shows in each step only the hunks of that step, with links to the steps that have the other hunks. The tab opens the step and the file that were open last, at the same scroll position.
 - **Bugs**: the findings with the verification verdict. "Walk through" opens each code location of the bug in order. "Make comment" makes a draft with a GitHub `suggestion` block when the fix changes one hunk. "Ask Codex" continues the Codex session of the review.
 - **History**: the story of the development, the timeline, `range-diff` for each force push, and the code that the author added and then deleted.
-- **Since my review**: the PR changes since your last review on GitHub. Changes merged from the base branch are not shown.
+- **Since my review**: the PR changes since your last review on GitHub, or since an earlier analysis of another head. Changes merged from the base branch are not shown.
 - **Blast radius**: a graph and a list of the users of each changed symbol, and the related code from Codex.
 - **Pipeline**: the stages, the costs and the thought process.
 
@@ -74,7 +74,16 @@ To ask about more than a few lines, use "Ask about this file" above the diff, or
 
 Select lines in a diff to ask a question about them or to write a draft comment. The five quick questions (why, what can break, who calls, is it tested, explain) get an answer from the analysis at once, with no AI call; "Ask the AI for more" then gives a deeper answer. A question of your own goes to the AI with a context pack: the overview of the PR and its analysis, the whole function around the selection, the functions it calls, the diff, the intent cards, the risk, the authors of the lines, the review threads, the bugs and the users of the code. So most answers need no extra file reads. Ctrl or Cmd adds a range, also in another file. The answer appears next to the code. Keys: `j`/`k` next and previous hunk, `v` mark the hunk viewed, `c` or `?` open the question box for the selection, Ctrl+P or `t` open a file.
 
-The "viewed" mark of a hunk stays valid after a new push while the hunk content does not change. The "Export drafts" button in the header makes a pending GitHub review from the drafts. The app never submits a review.
+The "Export drafts" button in the header makes a pending GitHub review from the drafts. The app never submits a review.
+
+## New pushes after the analysis
+
+The app checks the PR (or the local branch) for new commits when you open a review, and every 3 minutes. A bar below the tabs then shows "New commits" and an "Update the analysis" button. The page stays usable while the analysis runs again:
+
+- A hunk keeps its id while its content does not change, so the "viewed" marks and the results of the older head stay on the hunks that did not change. The bar tells which results are still of the older head. The line provenance of an older head is not shown.
+- Drafts and questions move with their lines. If their lines changed, they show "The code changed after…". An outdated draft stops the export until you edit or delete it.
+- The units keep their unchanged hunks, and the model places only the new hunks. The story stays the same if no unit is new.
+- Questions about a bug stay with the Codex review of their head. After a new Codex review they are under "Questions about the bugs of an older analysis".
 
 ## Share
 

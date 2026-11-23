@@ -55,7 +55,15 @@ The build prompt (`PROMPT.md`) is the specification. This file records the decis
 
 - "Since my review" applies the PR change at the old head to the new base with `git merge-file`, then compares the result with the new head. So changes from merges of the base branch do not show.
 - If the base changed the same lines, the file shows the raw change from the old head, marked "raw".
-- The old head is the `commit_id` of the newest review of the GitHub user of `gh`. The clone keeps a ref for each analyzed head, so a force push does not lose it.
+- The old head is the `commit_id` of the newest review of the GitHub user of `gh`, else the head of the newest earlier analysis (`pipeline_run.head`). The clone keeps a ref for each analyzed head, so a force push does not lose it.
+
+## New pushes (`src/anchors.mjs`)
+
+- A hunk id is `path#` and 6 hex digits of the content hash (`-2`, `-3` for equal hunks of one file). A push that does not change a hunk keeps its id, so outputs of the older head still point at the right hunks.
+- `stage_run.head` is the head of each output. `latestOutputs` keeps only the hunks, units and steps that the current diff has (`fitToDiff`), and leaves out the line provenance of an older head.
+- When collect saves a new base or head, `planAnchors` maps the lines of each draft and code question through `git diff -U0` from the old to the new commit (the base for the deletions side). A changed line, or new lines inside the range, makes the note outdated; it keeps its first place in `outdated`.
+- The units stage uses `ctx.previous('units')`, the output of an older head: its units keep their hunks, and the `units-update` prompt places only the new hunks. `last_unit` keeps a removed unit id from coming back. A forced run starts again. The story stage keeps the old steps when every unit is in one of them.
+- `GET /upstream` reads the PR head with `git ls-remote` (no fetch), or the local branch with `git rev-parse`.
 
 ## Blast radius (`src/blast.mjs`)
 

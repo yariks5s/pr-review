@@ -52,8 +52,11 @@ export function loadReview(db, id) {
 const NEWEST = `SELECT stage, output, head FROM stage_run WHERE id IN (SELECT MAX(id) FROM stage_run WHERE review_id = ? AND status IN ('done', 'cached') GROUP BY stage)`;
 
 // stage -> output of the newest successful run; an output of an older head loses the hunks that the diff does not have now
+// the line provenance of an older head points at wrong lines, so it is left out
 export function latestOutputs(db, reviewId) {
-  const out = Object.fromEntries(db.prepare(NEWEST).all(reviewId).map((r) => [r.stage, json(r.output)]));
+  const head = db.prepare('SELECT head FROM review WHERE id = ?').get(reviewId)?.head;
+  const rows = db.prepare(NEWEST).all(reviewId).filter((r) => !(r.stage === 'provenance' && r.head && r.head !== head));
+  const out = Object.fromEntries(rows.map((r) => [r.stage, json(r.output)]));
   return fitToDiff(out, new Set(db.prepare('SELECT hunks FROM file WHERE review_id = ?').all(reviewId).flatMap((f) => json(f.hunks).map((h) => h.id))));
 }
 

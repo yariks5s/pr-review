@@ -572,6 +572,7 @@ addEventListener('keydown', (e) => {
   S.ctrl = e.ctrlKey || e.metaKey;
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === 'p' && S.id) { e.preventDefault(); return quickOpen(); }
+  if (mod && e.shiftKey && e.key.toLowerCase() === 'f' && S.id) { e.preventDefault(); return views.openSearch(app); }
   if (mod && !e.shiftKey && e.key.toLowerCase() === 'f' && S.id && views.findInView(app)) return e.preventDefault();
   if (e.key === 'F3' && S.id) { e.preventDefault(); return findUI.findNext(e.shiftKey ? -1 : 1); }
   if (e.target.closest?.('input, textarea, select')) return;

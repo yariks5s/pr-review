@@ -1,7 +1,7 @@
 // the tabs of a review page
 import { commitColor, mountView, prefetch, rangeCss, riskColor } from './diff.mjs';
 import { patchOf, splitByStep } from './steps.mjs';
-import { FIND, openFind } from './find.mjs';
+import { FIND, SEARCH, openFind, searchPanel } from './find.mjs';
 
 const ON = { view: null, key: null }; // the current diff view and the key handler of the tab
 
@@ -51,8 +51,10 @@ function mounted(app) {
 
 // a review page: the rail on the left, then the parts; `current` is the open step or file
 function page(app, current, ...parts) {
+  ON.railCurrent = current;
   layout(app, rail(app, current), gutter(app, 'tree'), ...parts);
 }
+const redrawRail = (app) => app.$('rail')?.replaceWith(rail(app, ON.railCurrent));
 
 // ---------- the rail ----------
 
@@ -62,14 +64,21 @@ const lastStory = new Map(); // review id -> the hash of the last story page
 // the rail: the story (overview, bugs and the steps), or the files
 function rail(app, current) {
   const { S, h, index } = app;
-  const mode = S.tab === 'files' ? 'files' : 'story';
-  if (mode === 'story') lastStory.set(S.id, location.hash);
+  const mode = SEARCH.open ? 'search' : S.tab === 'files' ? 'files' : 'story';
+  if (S.tab !== 'files') lastStory.set(S.id, location.hash);
   const file = app.lastFile();
+  // a click on the open mode of a search closes the search; the hash may not change, so the rail draws again
+  const leave = (target) => (e) => { if (SEARCH.open) { SEARCH.open = false; if (location.hash === target) { e.preventDefault(); redrawRail(app); } } };
+  const storyHref = lastStory.get(S.id) ?? app.link('overview'), filesHref = file ? app.link('files', file) : app.link('files');
   const nav = h('nav', { id: 'rail' }, h('div', { className: 'railbar' },
     h('div', { className: 'seg' },
-      h('a', { className: mode === 'story' ? 'on' : '', href: lastStory.get(S.id) ?? app.link('overview') }, 'Story'),
-      h('a', { className: mode === 'files' ? 'on' : '', href: file ? app.link('files', file) : app.link('files') }, 'Files', h('span', { className: 'count' }, S.data.files.length))),
-    h('button', { className: 'icon', title: 'Open a file of the repository (Ctrl+P)', onclick: () => app.quickOpen() }, '⌕')));
+      h('a', { className: mode === 'story' ? 'on' : '', href: storyHref, onclick: leave(storyHref) }, 'Story'),
+      h('a', { className: mode === 'files' ? 'on' : '', href: filesHref, onclick: leave(filesHref) }, 'Files', h('span', { className: 'count' }, S.data.files.length)),
+      h('a', { className: mode === 'search' ? 'on' : '', title: 'Search in files (Ctrl+Shift+F)', onclick: () => openSearch(app) }, 'Search'))));
+  if (mode === 'search') {
+    nav.append(searchPanel(app));
+    return nav;
+  }
   if (mode === 'files') {
     const tree = localStorage.getItem('treeMode') ?? 'changed';
     const set = (m) => { localStorage.setItem('treeMode', m); app.$('rail').replaceWith(rail(app, current)); };
@@ -1041,11 +1050,20 @@ export function onKey(app, e) {
   ON.key?.(e);
 }
 
-// ---------- find ----------
+// ---------- find and search ----------
 
 // Ctrl+F in a code view; false where the page has no code, so the browser finds in the page
 export function findInView(app, text) {
   if (!ON.view) return false;
   openFind(app, ON.view, { initial: text || null, onHidden: ON.findHidden });
   return true;
+}
+
+// Ctrl+Shift+F: the search panel in the rail
+export function openSearch(app, text) {
+  SEARCH.open = true;
+  redrawRail(app);
+  const panel = searchPanel(app);
+  if (text) panel.setQuery(text);
+  panel.focus();
 }

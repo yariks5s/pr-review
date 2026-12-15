@@ -1,5 +1,6 @@
-// find in the open code (Ctrl+F)
-export const FIND = { open: false, q: '', matchCase: false, word: false, regex: false };
+// find in the open code (Ctrl+F), and search in files (Ctrl+Shift+F)
+export const FIND = { open: false, q: '', matchCase: false, word: false, regex: false, at: null };
+export const SEARCH = { open: false, q: '', matchCase: false, word: false, regex: false, res: null, busy: false, error: null, seq: 0, node: null };
 
 // the regular expression of a query, or an error text
 export function compile({ q, matchCase, word, regex }) {
@@ -65,12 +66,13 @@ export function closeFind() {
 }
 
 // the find widget over the code view; `onHidden` shows the lines that the diff collapses
-export function openFind(app, view, { initial = null, onHidden = null, focus = true } = {}) {
+export function openFind(app, view, { initial = null, onHidden = null, focus = true, at = FIND.at } = {}) {
   const { h } = app;
   if (!view) return;
   widget?.remove();
   FIND.open = true;
   if (initial) FIND.q = initial;
+  FIND.at = null;
   let matches = [], hidden = 0, i = 0, re = null;
   const input = h('input', { value: FIND.q, placeholder: 'Find', spellcheck: false });
   const count = h('span', { className: 'fcount' });
@@ -107,6 +109,12 @@ export function openFind(app, view, { initial = null, onHidden = null, focus = t
       return paint(view, re);
     }
     if (jump) i = 0;
+    // the first match at or after a line, for a find that starts from a clicked line or a search result
+    if (at) {
+      const k = matches.findIndex((m) => (at.file == null || m.file === at.file) && m.line >= at.line);
+      if (k >= 0) i = k;
+      at = null;
+    }
     i = Math.min(i, matches.length - 1);
     show();
   };
@@ -132,3 +140,107 @@ export function openFind(app, view, { initial = null, onHidden = null, focus = t
 }
 
 export const findNext = (d) => widget?.next(d);
+
+// ---------- search in files ----------
+
+// the search panel in the rail; one node per review, so that a search keeps its text, its results and its scroll
+export function searchPanel(app) {
+  const { h, S } = app;
+  if (SEARCH.node?.review === S.id) return SEARCH.node;
+  const input = h('input', { value: SEARCH.q, placeholder: 'Search', spellcheck: false });
+  const results = h('div', { className: 'results' });
+  const meta = h('div', { className: 'smeta muted' });
+  let timer = null;
+  const toggle = (key, label, title) => {
+    const b = h('button', { className: `tog${SEARCH[key] ? ' on' : ''}`, title, onclick: () => { SEARCH[key] = !SEARCH[key]; b.classList.toggle('on', SEARCH[key]); search(); } }, label);
+    return b;
+  };
+  const search = () => {
+    clearTimeout(timer);
+    SEARCH.q = input.value;
+    if (SEARCH.q.length < 2) { SEARCH.res = null; return draw(); }
+    timer = setTimeout(() => load(`/api/reviews/${S.id}/search?q=${encodeURIComponent(SEARCH.q)}${SEARCH.matchCase ? '&case=1' : ''}${SEARCH.word ? '&word=1' : ''}${SEARCH.regex ? '&regex=1' : ''}`), 350);
+  };
+  input.addEventListener('input', search);
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { clearTimeout(timer); search(); }
+    if (e.key === 'Escape') input.blur();
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); input.select(); }
+  });
+  const node = h('div', { className: 'searchpanel' },
+    h('div', { className: 'sbox' }, input, toggle('matchCase', 'Aa', 'Match case'), toggle('word', h('u', {}, 'ab'), 'Match whole word'), toggle('regex', '.*', 'Use regular expression')),
+    meta, results);
+  const load = async (url) => {
+    const mine = ++SEARCH.seq;
+    SEARCH.busy = true;
+    SEARCH.error = null;
+    draw();
+    try {
+      const res = await app.api('GET', url);
+      if (mine !== SEARCH.seq || res.cancelled) return;
+      SEARCH.res = res;
+    } catch (err) {
+      if (mine !== SEARCH.seq) return;
+      SEARCH.error = err.message;
+      SEARCH.res = null;
+    }
+    SEARCH.busy = false;
+    draw();
+  };
+  const draw = () => {
+    const res = SEARCH.res;
+    const re = compile(SEARCH);
+    meta.replaceChildren(
+      SEARCH.busy ? 'Searching…' : SEARCH.error ? h('span', { className: 'error' }, SEARCH.error)
+        : res ? `${res.total} ${res.total === 1 ? 'result' : 'results'} in ${res.files.length} ${res.files.length === 1 ? 'file' : 'files'}${res.truncated ? ', the first ones only' : ''}` : '');
+    results.replaceChildren();
+    if (!res) return;
+    let shown = 0;
+    for (const f of res.files) {
+      const body = h('div');
+      const dir = f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : '';
+      const head = h('div', { className: 'rfile', title: f.path, onclick: () => (body.hidden = !body.hidden) },
+        h('span', { className: 'name' }, f.path.split('/').pop()), h('span', { className: 'dirname' }, dir),
+        f.changed ? h('span', { className: 'badge done' }, 'changed') : f.related ? h('span', { className: 'badge running' }, 'related') : '',
+        h('span', { className: 'count' }, f.matches.length));
+      for (const m of f.matches) {
+        if (shown++ > 1500) break;
+        body.append(h('a', { className: 'rmatch', href: app.link('files', f.path, `L${m.line}`), title: `${f.path}:${m.line}`, onclick: () => markInFile(f.path, m.line) },
+          h('span', { className: 'ln' }, m.line), marked(h, m.text, typeof re === 'string' ? null : re)));
+      }
+      results.append(head, body);
+    }
+    if (shown > 1500) results.append(h('div', { className: 'muted', style: 'padding:6px 14px' }, 'More results are not shown. Make the search narrower.'));
+  };
+  node.review = S.id;
+  node.focus = () => { input.focus(); input.select(); };
+  node.setQuery = (q) => { input.value = q; search(); };
+  draw();
+  SEARCH.node = node;
+  return node;
+}
+
+// the opened file shows the matches of the search, from the line of the result
+function markInFile(file, line) {
+  Object.assign(FIND, { q: SEARCH.q, matchCase: SEARCH.matchCase, word: SEARCH.word, regex: SEARCH.regex });
+  FIND.open = true;
+  FIND.at = { file, line };
+}
+
+// the text of a line with its matches marked, the start of the line cut when the first match is far
+function marked(h, text, re) {
+  const t = text.replace(/^\s+/, '');
+  const out = h('span', { className: 'rtext' });
+  if (!re) return out.append(t), out;
+  let last = 0;
+  const parts = [];
+  for (const m of matchesIn(t, re)) {
+    parts.push(t.slice(last, m.index), h('mark', {}, m[0]));
+    last = m.index + m[0].length;
+  }
+  parts.push(t.slice(last));
+  if (typeof parts[0] === 'string' && parts[0].length > 40) parts[0] = `…${parts[0].slice(-30)}`;
+  out.append(...parts);
+  return out;
+}

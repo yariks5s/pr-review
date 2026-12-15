@@ -1,5 +1,6 @@
 // routing, data, live updates and the shared parts of the UI
 import * as views from './views.mjs';
+import * as findUI from './find.mjs';
 
 export const $ = (id) => document.getElementById(id);
 export function h(tag, props = {}, ...children) {
@@ -386,12 +387,12 @@ const SUGGEST = {
   file: ['What does this file do in the PR?', 'What can the changes in this file break?', 'What should I check first in this file?'],
   pr: ['What is the riskiest part of this PR?', 'Is anything missing from this PR?', 'Where else in the code base should this change be made?'],
 };
-export function askDialog({ file = null } = {}) {
+export function askDialog({ file = null, question = '' } = {}) {
   if (!S.id) return;
   const p = $('palette');
   let scope = file ? 'file' : 'pr';
   const close = () => { p.hidden = true; p.replaceChildren(); };
-  const text = h('textarea', { placeholder: 'Your question', style: 'min-height:90px', onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Escape') close(); if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); } });
+  const text = h('textarea', { placeholder: 'Your question', value: question, style: 'min-height:90px', onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Escape') close(); if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); } });
   const chips = h('div', { className: 'quick' });
   const drawChips = () => chips.replaceChildren(...SUGGEST[scope].map((q) => h('button', { className: 'small', onclick: () => { text.value = q; text.focus(); } }, q)));
   const radio = (value, label) => h('label', { className: 'row', style: 'gap:6px;cursor:pointer' },
@@ -567,11 +568,35 @@ function findDeep(id) {
   return found;
 }
 
+// the actions of the right-click menu and of their keys
+const codeActions = {
+  symbol: (word, kind) => views.goSymbol(app, word, kind),
+  find: (text) => views.findInView(app, text),
+  search: (text) => views.openSearch(app, text),
+  ask: (word) => askDialog({ question: word ? `What is \`${word}\`, and how does this PR change or use it?` : '' }),
+};
+const inCode = (e) => e.composedPath().some((n) => n.classList?.contains('diffhost'));
+addEventListener('contextmenu', (e) => {
+  if (!S.id || !inCode(e)) return;
+  const at = findUI.wordAt(e);
+  if (!at) return;
+  e.preventDefault();
+  S.word = at.word;
+  $('tip').hidden = true;
+  findUI.showMenu(app, e, at, codeActions);
+});
 addEventListener('keydown', (e) => {
   S.ctrl = e.ctrlKey || e.metaKey;
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p' && S.id) { e.preventDefault(); return quickOpen(); }
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.key.toLowerCase() === 'p' && S.id) { e.preventDefault(); return quickOpen(); }
+  if (mod && e.shiftKey && e.key.toLowerCase() === 'f' && S.id) { e.preventDefault(); return views.openSearch(app); }
+  if (mod && !e.shiftKey && e.key.toLowerCase() === 'f' && S.id && views.findInView(app)) return e.preventDefault();
+  if (e.key === 'F3' && S.id) { e.preventDefault(); return findUI.findNext(e.shiftKey ? -1 : 1); }
+  if (e.key === 'F12' && S.id && S.word) { e.preventDefault(); return codeActions.symbol(S.word, mod ? 'implementations' : e.shiftKey ? 'references' : 'definitions'); }
   if (e.target.closest?.('input, textarea, select')) return;
+  if (e.key === 'Escape' && !$('ctx').hidden) { $('ctx').hidden = true; return; }
   if (e.key === 'Escape' && !$('popover').hidden) { $('popover').hidden = true; return; }
+  if (e.key === 'Escape' && findUI.FIND.open) { findUI.closeFind(); return; }
   if (e.key === 'Escape') $('menu').hidden = true;
   if (e.key === 't' && !e.ctrlKey && !e.metaKey && !e.altKey && S.id) { e.preventDefault(); return quickOpen(); }
   if ((e.key === 'c' || e.key === '?') && S.selection.length) { e.preventDefault(); return showPopover(); }
@@ -581,6 +606,9 @@ addEventListener('keyup', (e) => (S.ctrl = e.ctrlKey || e.metaKey));
 addEventListener('mousemove', (e) => (S.mouse = { x: e.clientX, y: e.clientY }));
 addEventListener('mousedown', (e) => {
   S.ctrl = e.ctrlKey || e.metaKey;
+  if (!e.composedPath().includes($('ctx'))) $('ctx').hidden = true;
+  // F12 and its variants act on the name that was clicked last
+  if (e.button === 0 && inCode(e)) S.word = findUI.wordAt(e)?.word ?? null;
   const path = e.composedPath();
   if (!$('popover').hidden && !path.includes($('popover')) && !path.some((n) => n.classList?.contains('diffhost'))) $('popover').hidden = true;
 });

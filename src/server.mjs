@@ -5,7 +5,7 @@ import { gunzipSync } from 'node:zlib';
 import { json, now, openDb } from './db.mjs';
 import { APP, loadConfig, loadPipelines } from './config.mjs';
 import { Cancelled, gitIn, run } from './git.mjs';
-import { searchText } from './search.mjs';
+import { searchSymbol, searchText } from './search.mjs';
 import { latestOutputs, loadReview, outputHeads, Pipelines } from './pipeline.mjs';
 import { QUICK, Questions } from './qa.mjs';
 import { buildReport, reportHtml, reportJson, reportMarkdown, reportName } from './report.mjs';
@@ -206,8 +206,9 @@ export async function startServer({ home, port }) {
       const paths = q.trim() ? fuzzyFind(await treeOf(review), q, 50, (p) => (changed.has(p) ? 2 : related.has(p) ? 1 : 0)) : [...changed];
       return { paths: paths.slice(0, 50).map((path) => ({ path, changed: changed.has(path), related: related.has(path) })) };
     },
-    // search in files; a new search of a review stops the one before
+    // search in files, and the definitions, implementations and references of a name; a new search of a review stops the one before
     'GET /api/reviews/:id/search': ({ id }, _, query) => searching(id, (review, near, signal) => searchText(review, query, near.changed, near.related, signal)),
+    'GET /api/reviews/:id/symbol': ({ id }, _, query) => searching(id, (review, near, signal) => searchSymbol(review, query, near.changed, near.related, signal)),
     // the explorer: the entries of one directory at the head
     'GET /api/reviews/:id/ls': async ({ id }, _, query) => {
       const { review, files } = reviewOr404(id);

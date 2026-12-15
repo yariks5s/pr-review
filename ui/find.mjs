@@ -1,6 +1,6 @@
-// find in the open code (Ctrl+F), and search in files (Ctrl+Shift+F)
+// find in the open code (Ctrl+F), search in files (Ctrl+Shift+F), and the right-click menu of the code
 export const FIND = { open: false, q: '', matchCase: false, word: false, regex: false, at: null };
-export const SEARCH = { open: false, q: '', matchCase: false, word: false, regex: false, res: null, busy: false, error: null, seq: 0, node: null };
+export const SEARCH = { open: false, q: '', matchCase: false, word: false, regex: false, res: null, symbol: null, busy: false, error: null, seq: 0, node: null };
 
 // the regular expression of a query, or an error text
 export function compile({ q, matchCase, word, regex }) {
@@ -158,6 +158,7 @@ export function searchPanel(app) {
   const search = () => {
     clearTimeout(timer);
     SEARCH.q = input.value;
+    SEARCH.symbol = null;
     if (SEARCH.q.length < 2) { SEARCH.res = null; return draw(); }
     timer = setTimeout(() => load(`/api/reviews/${S.id}/search?q=${encodeURIComponent(SEARCH.q)}${SEARCH.matchCase ? '&case=1' : ''}${SEARCH.word ? '&word=1' : ''}${SEARCH.regex ? '&regex=1' : ''}`), 350);
   };
@@ -190,10 +191,13 @@ export function searchPanel(app) {
   };
   const draw = () => {
     const res = SEARCH.res;
-    const re = compile(SEARCH);
+    const sym = SEARCH.symbol;
+    const re = sym ? new RegExp(`\\b${sym.name}\\b`, 'g') : compile(SEARCH);
     meta.replaceChildren(
+      sym ? h('div', { className: 'row' }, h('b', { className: 'grow' }, `${{ definitions: 'Definitions', implementations: 'Implementations', references: 'References' }[sym.kind]} of ${sym.name}`),
+        h('a', { onclick: () => { SEARCH.symbol = null; SEARCH.res = null; draw(); input.focus(); } }, 'back to search')) : '',
       SEARCH.busy ? 'Searching…' : SEARCH.error ? h('span', { className: 'error' }, SEARCH.error)
-        : res ? `${res.total} ${res.total === 1 ? 'result' : 'results'} in ${res.files.length} ${res.files.length === 1 ? 'file' : 'files'}${res.truncated ? ', the first ones only' : ''}` : '');
+        : res ? `${res.total} ${res.total === 1 ? 'result' : 'results'} in ${res.files.length} ${res.files.length === 1 ? 'file' : 'files'}${res.truncated ? ', the first ones only' : ''}${sym ? ' · text search' : ''}` : '');
     results.replaceChildren();
     if (!res) return;
     let shown = 0;
@@ -206,7 +210,7 @@ export function searchPanel(app) {
         h('span', { className: 'count' }, f.matches.length));
       for (const m of f.matches) {
         if (shown++ > 1500) break;
-        body.append(h('a', { className: 'rmatch', href: app.link('files', f.path, `L${m.line}`), title: `${f.path}:${m.line}`, onclick: () => markInFile(f.path, m.line) },
+        body.append(h('a', { className: 'rmatch', href: app.link('files', f.path, `L${m.line}`), title: `${f.path}:${m.line}`, onclick: () => markInFile(sym, f.path, m.line) },
           h('span', { className: 'ln' }, m.line), marked(h, m.text, typeof re === 'string' ? null : re)));
       }
       results.append(head, body);
@@ -216,14 +220,15 @@ export function searchPanel(app) {
   node.review = S.id;
   node.focus = () => { input.focus(); input.select(); };
   node.setQuery = (q) => { input.value = q; search(); };
+  node.showResults = (symbol, res) => { ++SEARCH.seq; Object.assign(SEARCH, { symbol, res, busy: false, error: null }); draw(); };
   draw();
   SEARCH.node = node;
   return node;
 }
 
 // the opened file shows the matches of the search, from the line of the result
-function markInFile(file, line) {
-  Object.assign(FIND, { q: SEARCH.q, matchCase: SEARCH.matchCase, word: SEARCH.word, regex: SEARCH.regex });
+function markInFile(sym, file, line) {
+  Object.assign(FIND, sym ? { q: sym.name, matchCase: true, word: true, regex: false } : { q: SEARCH.q, matchCase: SEARCH.matchCase, word: SEARCH.word, regex: SEARCH.regex });
   FIND.open = true;
   FIND.at = { file, line };
 }
@@ -243,4 +248,50 @@ function marked(h, text, re) {
   if (typeof parts[0] === 'string' && parts[0].length > 40) parts[0] = `…${parts[0].slice(-30)}`;
   out.append(...parts);
   return out;
+}
+
+// ---------- the right-click menu of the code ----------
+
+// the word under the mouse in a code view, and the selected text if any
+export function wordAt(e) {
+  const path = e.composedPath();
+  const line = path.find((n) => n.dataset?.line != null && n.hasAttribute?.('data-line'));
+  if (!line) return null;
+  const root = line.getRootNode();
+  const selected = root.getSelection?.()?.toString() ?? '';
+  let word = null;
+  const pos = document.caretPositionFromPoint?.(e.clientX, e.clientY, { shadowRoots: [root] });
+  if (pos?.offsetNode?.nodeType === Node.TEXT_NODE && line.contains(pos.offsetNode)) {
+    const t = pos.offsetNode.data;
+    let a = pos.offset, b = pos.offset;
+    while (a > 0 && /\w/.test(t[a - 1])) a--;
+    while (b < t.length && /\w/.test(t[b])) b++;
+    word = t.slice(a, b);
+  }
+  // with no caret position, the token under the mouse when it is one name
+  if (!word && /^\s*\w+\s*$/.test(path[0].textContent ?? '')) word = path[0].textContent.trim();
+  return { word: word && /^[A-Za-z_]\w*$/.test(word) ? word : null, selected: selected.trim(), file: root.host?.getAttribute('data-pr-file') ?? null, line: +line.dataset.line };
+}
+
+export function showMenu(app, e, at, actions) {
+  const { word, selected } = at;
+  const { h, $ } = app;
+  const m = $('ctx');
+  const item = (label, key, fn, disabled = false) => h('button', { disabled, onclick: () => { m.hidden = true; fn(); } }, h('span', {}, label), key ? h('span', { className: 'muted' }, key) : '');
+  const text = selected || word || '';
+  const short = text.length > 28 ? `${text.slice(0, 28)}…` : text;
+  m.replaceChildren(
+    item('Go to Definition', 'F12', () => actions.symbol(word, 'definitions'), !word),
+    item('Go to Implementations', 'Ctrl+F12', () => actions.symbol(word, 'implementations'), !word),
+    item('Find All References', 'Shift+F12', () => actions.symbol(word, 'references'), !word),
+    h('hr'),
+    item(text ? `Find “${short}” in File` : 'Find in File', 'Ctrl+F', () => { FIND.at = { file: at.file, line: at.line }; actions.find(text); }),
+    item(text ? `Search “${short}” in Files` : 'Search in Files', 'Ctrl+Shift+F', () => actions.search(text)),
+    h('hr'),
+    item(word ? `Ask about ${word}` : 'Ask about the PR', '', () => actions.ask(word)),
+    item('Copy', 'Ctrl+C', () => navigator.clipboard?.writeText(text), !text));
+  m.hidden = false;
+  const r = m.getBoundingClientRect();
+  m.style.left = `${Math.min(e.clientX, innerWidth - r.width - 8)}px`;
+  m.style.top = `${Math.min(e.clientY, innerHeight - r.height - 8)}px`;
 }

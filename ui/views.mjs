@@ -1050,7 +1050,7 @@ export function onKey(app, e) {
   ON.key?.(e);
 }
 
-// ---------- find and search ----------
+// ---------- find, search and symbols ----------
 
 // Ctrl+F in a code view; false where the page has no code, so the browser finds in the page
 export function findInView(app, text) {
@@ -1066,4 +1066,19 @@ export function openSearch(app, text) {
   const panel = searchPanel(app);
   if (text) panel.setQuery(text);
   panel.focus();
+}
+
+// the definitions, implementations or references of a name; one definition opens at once
+export async function goSymbol(app, name, kind) {
+  if (!name) return;
+  const res = await app.api('GET', `/api/reviews/${app.S.id}/symbol?name=${encodeURIComponent(name)}&kind=${kind}`).catch((err) => (app.toast(err.message), null));
+  if (!res || res.cancelled) return;
+  if (kind === 'definitions' && res.total === 1) {
+    const [f] = res.files;
+    return app.go('files', f.path, `L${f.matches[0].line}`);
+  }
+  if (!res.total) return app.toast(`No ${kind} of ${name} found by the text search.`);
+  SEARCH.open = true;
+  redrawRail(app);
+  searchPanel(app).showResults({ name, kind }, res);
 }

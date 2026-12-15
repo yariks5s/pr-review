@@ -1,6 +1,7 @@
 // the tabs of a review page
 import { commitColor, mountView, prefetch, rangeCss, riskColor } from './diff.mjs';
 import { patchOf, splitByStep } from './steps.mjs';
+import { FIND, openFind } from './find.mjs';
 
 const ON = { view: null, key: null }; // the current diff view and the key handler of the tab
 
@@ -39,7 +40,13 @@ function layout(app, ...parts) {
   ON.view?.destroy();
   ON.view = null;
   ON.key = null;
+  ON.findHidden = null;
   app.$('main').replaceChildren(...parts);
+}
+
+// a new code view keeps the find of the view before it
+function mounted(app) {
+  if (FIND.open) openFind(app, ON.view, { onHidden: ON.findHidden, focus: false });
 }
 
 // a review page: the rail on the left, then the parts; `current` is the open step or file
@@ -494,6 +501,8 @@ export async function files(app, { refresh }) {
 
   file = await app.fileData(path);
   if (ON.path !== path) return;
+  // a find match in the collapsed lines opens the whole file
+  ON.findHidden = () => { S.wholeFile = true; files(app, { refresh: false }); };
   const prov = { additions: new Map(), deletions: new Map() };
   for (const s of ['additions', 'deletions']) for (const [a, b, sha] of file.provenance[s]) for (let l = a; l <= b; l++) prov[s].set(l, sha);
   const hunkAt = (side, line) => f.hunks.find((hk) => { const [s, e] = lineRange(hk, side); return line >= s && line <= e; });
@@ -527,6 +536,7 @@ export async function files(app, { refresh }) {
     },
     onSelect: app.onSelect,
   });
+  mounted(app);
   const fi = S.data.files.indexOf(f);
   for (const next of S.data.files.slice(fi + 1).filter((x) => x.hunks.length && !x.binary).slice(0, 2)) app.fileData(next.path).then((d) => prefetch([{ kind: 'diff', name: next.path, oldName: next.oldPath ?? next.path, old: d.old, new: d.new }]));
   // the risk bar: one segment per hunk at its position in the new file
@@ -586,6 +596,7 @@ async function outsideFile(app, path, range) {
       notes: fileNotes(app, path, { old: '', new: content }), renderNote: (n) => renderNote(app, n),
       onSelect: app.onSelect,
     });
+    mounted(app);
     if (range) setTimeout(() => ON.view?.scrollTo(range[0]), 150);
     else keepScroll(app, host, path);
   } catch (err) {
@@ -698,6 +709,7 @@ export async function walkthrough(app, { refresh } = {}) {
     style: S.style, notes: notesFor(), onSelect: app.onSelect,
     renderNote: (x) => (x?.u ? unitNote(app, x.u) : renderNote(app, x)),
   });
+  mounted(app);
   ON.notesFor = notesFor;
   if (n + 1 < steps.length) for (const p of stepPaths(app, n + 1).slice(0, 2)) {
     const f = S.data.files.find((x) => x.path === p);
@@ -834,6 +846,7 @@ export async function bugs(app, { refresh } = {}) {
       renderNote: (x) => renderNote(app, x),
       onSelect: app.onSelect,
     });
+    mounted(app);
     ON.notesFor = notesFor;
     setTimeout(() => ON.view?.scrollTo(a), 120);
   } catch (err) {
@@ -901,6 +914,7 @@ export async function rounds(app) {
     res.answered.length ? [h('div', { className: 'dir' }, 'review threads near the new changes'), res.answered.map((u, i) => h('a', { className: 'file', href: u, target: '_blank', rel: 'noopener' }, `thread ${i + 1}`))] : '');
   page(app, null, tree, h('section', { id: 'center' }, h('div', { className: 'filebar' }, h('b', { className: 'mono' }, path), f.conflict ? badge('conflict with the base: raw change from the old head', 'inferred') : ''), h('div', { className: 'diffwrap' }, host)));
   ON.view = mountView(host, { kind: 'diff', name: path, old: f.old, new: f.new }, { style: S.style, onSelect: app.onSelect });
+  mounted(app);
 }
 
 // ---------- blast radius ----------
@@ -1025,4 +1039,13 @@ export function onTrace(app, ev) {
 
 export function onKey(app, e) {
   ON.key?.(e);
+}
+
+// ---------- find ----------
+
+// Ctrl+F in a code view; false where the page has no code, so the browser finds in the page
+export function findInView(app, text) {
+  if (!ON.view) return false;
+  openFind(app, ON.view, { initial: text || null, onHidden: ON.findHidden });
+  return true;
 }

@@ -1,5 +1,6 @@
 // routing, data, live updates and the shared parts of the UI
 import * as views from './views.mjs';
+import * as findUI from './find.mjs';
 
 export const $ = (id) => document.getElementById(id);
 export function h(tag, props = {}, ...children) {
@@ -569,9 +570,13 @@ function findDeep(id) {
 
 addEventListener('keydown', (e) => {
   S.ctrl = e.ctrlKey || e.metaKey;
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p' && S.id) { e.preventDefault(); return quickOpen(); }
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.key.toLowerCase() === 'p' && S.id) { e.preventDefault(); return quickOpen(); }
+  if (mod && !e.shiftKey && e.key.toLowerCase() === 'f' && S.id && views.findInView(app)) return e.preventDefault();
+  if (e.key === 'F3' && S.id) { e.preventDefault(); return findUI.findNext(e.shiftKey ? -1 : 1); }
   if (e.target.closest?.('input, textarea, select')) return;
   if (e.key === 'Escape' && !$('popover').hidden) { $('popover').hidden = true; return; }
+  if (e.key === 'Escape' && findUI.FIND.open) { findUI.closeFind(); return; }
   if (e.key === 'Escape') $('menu').hidden = true;
   if (e.key === 't' && !e.ctrlKey && !e.metaKey && !e.altKey && S.id) { e.preventDefault(); return quickOpen(); }
   if ((e.key === 'c' || e.key === '?') && S.selection.length) { e.preventDefault(); return showPopover(); }

@@ -4,8 +4,7 @@ import { join, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { json, now, openDb } from './db.mjs';
 import { APP, loadConfig, loadPipelines } from './config.mjs';
-import { Cancelled, gitIn, run } from './git.mjs';
-import { searchSymbol, searchText } from './search.mjs';
+import { gitIn, run } from './git.mjs';
 import { latestOutputs, loadReview, outputHeads, Pipelines } from './pipeline.mjs';
 import { QUICK, Questions } from './qa.mjs';
 import { buildReport, reportHtml, reportJson, reportMarkdown, reportName } from './report.mjs';
@@ -29,7 +28,7 @@ const VENDOR = new Map([
   ['/node/tty.mjs', 'node_tty.mjs'],
   ['/node/async_hooks.mjs', 'node_async_hooks.mjs'],
 ]);
-const UI = new Set(['app.mjs', 'views.mjs', 'diff.mjs', 'steps.mjs', 'find.mjs', 'style.css']);
+const UI = new Set(['app.mjs', 'views.mjs', 'diff.mjs', 'steps.mjs', 'style.css']);
 const SUMMARY = 'id, key, status, progress, error, title, base, head, updated_at';
 
 class HttpError extends Error {
@@ -58,34 +57,6 @@ export async function startServer({ home, port }) {
   const pipelines = new Pipelines({ db, home, notify });
   const questions = new Questions({ db, home, notify, pipelines });
   const roundsCache = new Map();
-  // the changed files, and the files that the analysis relates to them: users of the changed code, related code, bug steps
-  const nearFiles = (id) => {
-    const { files } = reviewOr404(id);
-    const out = latestOutputs(db, id);
-    const changed = new Set(files.map((f) => f.path));
-    const related = new Set([
-      ...(out.blast?.symbols ?? []).flatMap((s) => [...s.users, ...s.second.flatMap((x) => x.users)].map((u) => u.file)),
-      ...(out.codex?.related_code ?? []).map((x) => x.file),
-      ...(out.codex?.findings ?? []).flatMap((f) => f.walkthrough.map((s) => s.file)),
-    ].filter((p) => !changed.has(p)));
-    return { changed, related };
-  };
-  const searches = new Map(); // review id -> the AbortController of its running search
-  const searching = async (id, fn) => {
-    const { review } = reviewOr404(id);
-    if (!review.head) throw new HttpError(409, 'the analysis has no head yet');
-    searches.get(id)?.abort();
-    const ac = new AbortController();
-    searches.set(id, ac);
-    try {
-      return await fn(review, nearFiles(id), ac.signal);
-    } catch (err) {
-      if (err instanceof Cancelled) return { cancelled: true };
-      throw err;
-    } finally {
-      if (searches.get(id) === ac) searches.delete(id);
-    }
-  };
   const trees = new Map(); // head -> the paths of its tree
   // ponytail: no eviction, one list per analyzed head, a few MB each
   const treeOf = (review) => {
@@ -200,15 +171,19 @@ export async function startServer({ home, port }) {
     },
     // quick open: the files at the head that match a query; the changed files, then the related ones, come first
     'GET /api/reviews/:id/find': async ({ id }, _, query) => {
-      const { review } = reviewOr404(id);
-      const { changed, related } = nearFiles(id);
+      const { files } = reviewOr404(id);
+      const review = loadReview(db, id).review;
+      const out = latestOutputs(db, id);
+      const changed = new Set(files.map((f) => f.path));
+      const related = new Set([
+        ...(out.blast?.symbols ?? []).flatMap((s) => [...s.users, ...s.second.flatMap((x) => x.users)].map((u) => u.file)),
+        ...(out.codex?.related_code ?? []).map((x) => x.file),
+        ...(out.codex?.findings ?? []).flatMap((f) => f.walkthrough.map((s) => s.file)),
+      ].filter((p) => !changed.has(p)));
       const q = query.get('q') ?? '';
       const paths = q.trim() ? fuzzyFind(await treeOf(review), q, 50, (p) => (changed.has(p) ? 2 : related.has(p) ? 1 : 0)) : [...changed];
       return { paths: paths.slice(0, 50).map((path) => ({ path, changed: changed.has(path), related: related.has(path) })) };
     },
-    // search in files, and the definitions, implementations and references of a name; a new search of a review stops the one before
-    'GET /api/reviews/:id/search': ({ id }, _, query) => searching(id, (review, near, signal) => searchText(review, query, near.changed, near.related, signal)),
-    'GET /api/reviews/:id/symbol': ({ id }, _, query) => searching(id, (review, near, signal) => searchSymbol(review, query, near.changed, near.related, signal)),
     // the explorer: the entries of one directory at the head
     'GET /api/reviews/:id/ls': async ({ id }, _, query) => {
       const { review, files } = reviewOr404(id);

@@ -1,7 +1,6 @@
 // the tabs of a review page
 import { commitColor, mountView, prefetch, rangeCss, riskColor } from './diff.mjs';
 import { patchOf, splitByStep } from './steps.mjs';
-import { FIND, SEARCH, closeFind, openFind, searchPanel } from './find.mjs';
 
 const ON = { view: null, key: null }; // the current diff view and the key handler of the tab
 
@@ -40,21 +39,13 @@ function layout(app, ...parts) {
   ON.view?.destroy();
   ON.view = null;
   ON.key = null;
-  ON.findHidden = null;
   app.$('main').replaceChildren(...parts);
-}
-
-// a new code view keeps the find of the view before it
-function mounted(app) {
-  if (FIND.open) openFind(app, ON.view, { onHidden: ON.findHidden, focus: false });
 }
 
 // a review page: the rail on the left, then the parts; `current` is the open step or file
 function page(app, current, ...parts) {
-  ON.railCurrent = current;
   layout(app, rail(app, current), gutter(app, 'tree'), ...parts);
 }
-const redrawRail = (app) => app.$('rail')?.replaceWith(rail(app, ON.railCurrent));
 
 // ---------- the rail ----------
 
@@ -64,21 +55,14 @@ const lastStory = new Map(); // review id -> the hash of the last story page
 // the rail: the story (overview, bugs and the steps), or the files
 function rail(app, current) {
   const { S, h, index } = app;
-  const mode = SEARCH.open ? 'search' : S.tab === 'files' ? 'files' : 'story';
-  if (S.tab !== 'files') lastStory.set(S.id, location.hash);
+  const mode = S.tab === 'files' ? 'files' : 'story';
+  if (mode === 'story') lastStory.set(S.id, location.hash);
   const file = app.lastFile();
-  // a click on the open mode of a search closes the search; the hash may not change, so the rail draws again
-  const leave = (target) => (e) => { if (SEARCH.open) { SEARCH.open = false; if (location.hash === target) { e.preventDefault(); redrawRail(app); } } };
-  const storyHref = lastStory.get(S.id) ?? app.link('overview'), filesHref = file ? app.link('files', file) : app.link('files');
   const nav = h('nav', { id: 'rail' }, h('div', { className: 'railbar' },
     h('div', { className: 'seg' },
-      h('a', { className: mode === 'story' ? 'on' : '', href: storyHref, onclick: leave(storyHref) }, 'Story'),
-      h('a', { className: mode === 'files' ? 'on' : '', href: filesHref, onclick: leave(filesHref) }, 'Files', h('span', { className: 'count' }, S.data.files.length)),
-      h('a', { className: mode === 'search' ? 'on' : '', title: 'Search in files (Ctrl+Shift+F)', onclick: () => openSearch(app) }, 'Search'))));
-  if (mode === 'search') {
-    nav.append(searchPanel(app));
-    return nav;
-  }
+      h('a', { className: mode === 'story' ? 'on' : '', href: lastStory.get(S.id) ?? app.link('overview') }, 'Story'),
+      h('a', { className: mode === 'files' ? 'on' : '', href: file ? app.link('files', file) : app.link('files') }, 'Files', h('span', { className: 'count' }, S.data.files.length))),
+    h('button', { className: 'icon', title: 'Open a file of the repository (Ctrl+P)', onclick: () => app.quickOpen() }, '⌕')));
   if (mode === 'files') {
     const tree = localStorage.getItem('treeMode') ?? 'changed';
     const set = (m) => { localStorage.setItem('treeMode', m); app.$('rail').replaceWith(rail(app, current)); };
@@ -510,8 +494,6 @@ export async function files(app, { refresh }) {
 
   file = await app.fileData(path);
   if (ON.path !== path) return;
-  // a find match in the collapsed lines opens the whole file
-  ON.findHidden = () => { S.wholeFile = true; files(app, { refresh: false }); };
   const prov = { additions: new Map(), deletions: new Map() };
   for (const s of ['additions', 'deletions']) for (const [a, b, sha] of file.provenance[s]) for (let l = a; l <= b; l++) prov[s].set(l, sha);
   const hunkAt = (side, line) => f.hunks.find((hk) => { const [s, e] = lineRange(hk, side); return line >= s && line <= e; });
@@ -545,7 +527,6 @@ export async function files(app, { refresh }) {
     },
     onSelect: app.onSelect,
   });
-  mounted(app);
   const fi = S.data.files.indexOf(f);
   for (const next of S.data.files.slice(fi + 1).filter((x) => x.hunks.length && !x.binary).slice(0, 2)) app.fileData(next.path).then((d) => prefetch([{ kind: 'diff', name: next.path, oldName: next.oldPath ?? next.path, old: d.old, new: d.new }]));
   // the risk bar: one segment per hunk at its position in the new file
@@ -605,7 +586,6 @@ async function outsideFile(app, path, range) {
       notes: fileNotes(app, path, { old: '', new: content }), renderNote: (n) => renderNote(app, n),
       onSelect: app.onSelect,
     });
-    mounted(app);
     if (range) setTimeout(() => ON.view?.scrollTo(range[0]), 150);
     else keepScroll(app, host, path);
   } catch (err) {
@@ -718,7 +698,6 @@ export async function walkthrough(app, { refresh } = {}) {
     style: S.style, notes: notesFor(), onSelect: app.onSelect,
     renderNote: (x) => (x?.u ? unitNote(app, x.u) : renderNote(app, x)),
   });
-  mounted(app);
   ON.notesFor = notesFor;
   if (n + 1 < steps.length) for (const p of stepPaths(app, n + 1).slice(0, 2)) {
     const f = S.data.files.find((x) => x.path === p);
@@ -855,7 +834,6 @@ export async function bugs(app, { refresh } = {}) {
       renderNote: (x) => renderNote(app, x),
       onSelect: app.onSelect,
     });
-    mounted(app);
     ON.notesFor = notesFor;
     setTimeout(() => ON.view?.scrollTo(a), 120);
   } catch (err) {
@@ -923,7 +901,6 @@ export async function rounds(app) {
     res.answered.length ? [h('div', { className: 'dir' }, 'review threads near the new changes'), res.answered.map((u, i) => h('a', { className: 'file', href: u, target: '_blank', rel: 'noopener' }, `thread ${i + 1}`))] : '');
   page(app, null, tree, h('section', { id: 'center' }, h('div', { className: 'filebar' }, h('b', { className: 'mono' }, path), f.conflict ? badge('conflict with the base: raw change from the old head', 'inferred') : ''), h('div', { className: 'diffwrap' }, host)));
   ON.view = mountView(host, { kind: 'diff', name: path, old: f.old, new: f.new }, { style: S.style, onSelect: app.onSelect });
-  mounted(app);
 }
 
 // ---------- blast radius ----------
@@ -1048,41 +1025,4 @@ export function onTrace(app, ev) {
 
 export function onKey(app, e) {
   ON.key?.(e);
-}
-
-// ---------- find, search and symbols ----------
-
-// Ctrl+F in a code view; false where the page has no code, so the browser finds in the page
-export function findInView(app, text) {
-  if (!ON.view) return false;
-  openFind(app, ON.view, { initial: text || null, onHidden: ON.findHidden });
-  return true;
-}
-
-// Ctrl+Shift+F: the search panel in the rail
-export function openSearch(app, text) {
-  SEARCH.open = true;
-  redrawRail(app);
-  const panel = searchPanel(app);
-  if (text) panel.setQuery(text);
-  panel.focus();
-}
-
-// the definitions, implementations or references of a name; one definition opens at once
-export async function goSymbol(app, name, kind) {
-  if (!name) return;
-  const res = await app.api('GET', `/api/reviews/${app.S.id}/symbol?name=${encodeURIComponent(name)}&kind=${kind}`).catch((err) => (app.toast(err.message), null));
-  if (!res || res.cancelled) return;
-  if (kind === 'definitions' && res.total === 1) {
-    const [f] = res.files;
-    return app.go('files', f.path, `L${f.matches[0].line}`);
-  }
-  if (!res.total) return app.toast(`No ${kind} of ${name} found by the text search.`);
-  SEARCH.open = true;
-  redrawRail(app);
-  searchPanel(app).showResults({ name, kind }, res);
-}
-
-export function onFindClose() {
-  closeFind();
 }

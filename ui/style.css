@@ -280,37 +280,3 @@ svg .edge { stroke: var(--muted); stroke-opacity: .5; fill: none; }
 #palette .results { max-height: 55vh; overflow: auto; }
 #palette .result { display: flex; gap: 6px; align-items: baseline; padding: 5px 12px; cursor: pointer; }
 #palette .result.on, #palette .result:hover { background: var(--accent-bg); }
-
-/* find in the code view, like the find widget of an editor */
-.findbox { position: absolute; top: 6px; right: 22px; z-index: 6; display: flex; align-items: center; gap: 2px; padding: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.15); }
-.findbox input { width: 220px; height: 26px; min-height: 26px; }
-.findbox .fcount { min-width: 78px; padding: 0 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
-.findbox button.icon { width: 26px; height: 26px; border-color: transparent; background: transparent; }
-.findbox button.icon:hover { background: var(--panel2); }
-button.tog { width: 26px; height: 26px; padding: 0; border-color: transparent; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; }
-button.tog:hover { background: var(--panel2); }
-button.tog.on { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); }
-
-/* search in files, in the rail */
-.searchpanel { display: flex; flex-direction: column; min-height: 0; }
-.sbox { display: flex; gap: 2px; align-items: center; margin: 0 10px 4px; padding: 2px 2px 2px 0; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; }
-.sbox:focus-within { border-color: var(--accent); }
-.sbox input { flex: 1 1 auto; min-width: 0; border: none; background: transparent; outline: none; }
-.smeta { padding: 2px 14px 6px; font-size: 12px; }
-.smeta b { color: var(--fg); }
-.rfile { display: flex; gap: 6px; align-items: baseline; padding: 3px 10px 3px 14px; cursor: pointer; white-space: nowrap; }
-.rfile:hover { background: var(--panel2); }
-.rfile .name { font-weight: 600; }
-.rfile .dirname { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11.5px; }
-.rmatch { display: flex; gap: 8px; padding: 1px 10px 1px 26px; color: var(--fg); white-space: nowrap; font-size: 12px; }
-.rmatch:hover { background: var(--panel2); text-decoration: none; }
-.rmatch .ln { flex: 0 0 auto; min-width: 26px; color: var(--muted); text-align: right; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
-.rmatch .rtext { overflow: hidden; text-overflow: ellipsis; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
-.rmatch mark { background: rgba(255, 190, 0, .45); color: inherit; border-radius: 2px; }
-
-/* the right-click menu of the code */
-#ctx { position: fixed; z-index: 45; width: 290px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.2); padding: 4px; }
-#ctx button { width: 100%; justify-content: space-between; gap: 16px; border: none; background: transparent; height: 30px; border-radius: 6px; font-weight: 400; }
-#ctx button:hover:not(:disabled) { background: var(--accent-bg); }
-#ctx button span:first-child { overflow: hidden; text-overflow: ellipsis; }
-#ctx hr { border: none; border-top: 1px solid var(--line); margin: 4px 6px; }

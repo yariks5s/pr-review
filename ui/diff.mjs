@@ -77,9 +77,6 @@ export function mountView(host, itemOrItems, opts) {
   const style = opts.style ?? 'split';
   let notes = opts.notes ?? [];
   let version = 0;
-  // the shadow roots of the rendered files, for the find highlights; `rendered` runs after each render
-  const roots = new Set();
-  let rendered = null;
   const fileOf = (entry) => entry?.item?.id ?? first;
   const lineInfo = (line, entry) => ({
     file: fileOf(entry),
@@ -95,20 +92,9 @@ export function mountView(host, itemOrItems, opts) {
     enableLineSelection: true,
     expandUnchanged: !!opts.expand,
     // the split columns follow --pr-split, which the splitter sets on the host
-    unsafeCSS: `[data-diff-type="split"][data-overflow="scroll"] { grid-template-columns: minmax(0, var(--pr-split, 50%)) minmax(0, 1fr) !important; }
-::highlight(pr-find) { background-color: rgba(255, 190, 0, .4); }
-::highlight(pr-find-current) { background-color: rgba(255, 120, 0, .85); color: #000; }
-${opts.css ?? ''}`,
+    unsafeCSS: `[data-diff-type="split"][data-overflow="scroll"] { grid-template-columns: minmax(0, var(--pr-split, 50%)) minmax(0, 1fr) !important; }\n${opts.css ?? ''}`,
     // the renderer can reuse a container for another file, so the file attribute is set on each render
-    onPostRender: (container, _, phase, entry) => {
-      if (!container?.setAttribute) return;
-      if (phase === 'unmount') roots.delete(container.shadowRoot);
-      else {
-        container.setAttribute('data-pr-file', fileOf(entry));
-        if (container.shadowRoot) roots.add(container.shadowRoot);
-      }
-      rendered?.();
-    },
+    onPostRender: (container, _, phase, entry) => { if (phase !== 'unmount' && container?.setAttribute) container.setAttribute('data-pr-file', fileOf(entry)); },
     onLineEnter: (line, entry) => opts.onLineEnter?.(lineInfo(line, entry)),
     onLineLeave: () => opts.onLineLeave?.(),
     onLineClick: (line, entry) => opts.onLineClick?.(lineInfo(line, entry)),
@@ -124,14 +110,10 @@ ${opts.css ?? ''}`,
     ? { id: item.name, type: 'file', file: contents(item.name, item.contents), annotations: annotations(item.name), version }
     : { id: item.name, type: 'diff', fileDiff: diffOf(item), annotations: annotations(item.name), version };
   viewer.setup(host);
-  const built = items.map(build);
-  viewer.setItems(built);
+  viewer.setItems(items.map(build));
   const splitter = kind === 'diff' && style === 'split' ? addSplitter(host) : null;
   return {
-    kind, style, host,
-    lines: () => items.flatMap((item, i) => linesOf(item, built[i], !!opts.expand)),
-    roots: () => [...roots].filter((r) => r.host.isConnected),
-    onRender: (fn) => { rendered = fn; },
+    kind, style,
     setNotes(list) {
       notes = list;
       version++;
@@ -146,28 +128,6 @@ ${opts.css ?? ''}`,
     clearSelection: () => viewer.clearSelectedLines?.(),
     destroy: () => { splitter?.remove(); viewer.cleanUp(); },
   };
-}
-
-// the lines of an item for the find: [{file, side, line, text, visible}]; a collapsed line of a diff is not visible
-const strip = (t) => (t ?? '').replace(/\r?\n$/, '');
-function linesOf(item, b, expand) {
-  const file = item.name;
-  if (b.type === 'file') return item.contents.split('\n').map((text, i) => ({ file, side: 'additions', line: i + 1, text, visible: true }));
-  const d = b.fileDiff, out = [], shown = new Set();
-  for (const hk of d.hunks) {
-    const add = (idx) => hk.additionStart + idx - hk.additionLineIndex, del = (idx) => hk.deletionStart + idx - hk.deletionLineIndex;
-    for (const c of hk.hunkContent) {
-      if (c.type === 'context') for (let k = 0; k < c.lines; k++) { const idx = c.additionLineIndex + k; shown.add(add(idx)); out.push({ file, side: 'additions', line: add(idx), text: strip(d.additionLines[idx]), visible: true }); }
-      else {
-        for (let k = 0; k < c.deletions; k++) { const idx = c.deletionLineIndex + k; out.push({ file, side: 'deletions', line: del(idx), text: strip(d.deletionLines[idx]), visible: true }); }
-        for (let k = 0; k < c.additions; k++) { const idx = c.additionLineIndex + k; shown.add(add(idx)); out.push({ file, side: 'additions', line: add(idx), text: strip(d.additionLines[idx]), visible: true }); }
-      }
-    }
-  }
-  // the unchanged lines between the hunks of a whole file
-  if (!d.isPartial) d.additionLines.forEach((t, idx) => { if (!shown.has(idx + 1)) out.push({ file, side: 'additions', line: idx + 1, text: strip(t), visible: expand }); });
-  // the hunks come in the order of the view; the hidden lines only count
-  return out;
 }
 
 // a drag handle on the border between the old and the new column of a split diff

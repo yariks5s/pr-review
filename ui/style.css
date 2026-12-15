@@ -280,3 +280,13 @@ svg .edge { stroke: var(--muted); stroke-opacity: .5; fill: none; }
 #palette .results { max-height: 55vh; overflow: auto; }
 #palette .result { display: flex; gap: 6px; align-items: baseline; padding: 5px 12px; cursor: pointer; }
 #palette .result.on, #palette .result:hover { background: var(--accent-bg); }
+
+/* find in the code view, like the find widget of an editor */
+.findbox { position: absolute; top: 6px; right: 22px; z-index: 6; display: flex; align-items: center; gap: 2px; padding: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.15); }
+.findbox input { width: 220px; height: 26px; min-height: 26px; }
+.findbox .fcount { min-width: 78px; padding: 0 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.findbox button.icon { width: 26px; height: 26px; border-color: transparent; background: transparent; }
+.findbox button.icon:hover { background: var(--panel2); }
+button.tog { width: 26px; height: 26px; padding: 0; border-color: transparent; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; }
+button.tog:hover { background: var(--panel2); }
+button.tog.on { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); }

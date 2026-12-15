@@ -83,6 +83,8 @@ The header has the PR title, its size, "Ask", "Export N drafts", the GitHub link
 - **Blast radius**: a graph and a list of the users of each changed symbol, and the related code from Codex.
 - **Pipeline**: the stages, the costs and the thought process.
 
+**Find** works as in VS Code. Ctrl+F finds in the open code (`Enter` and `Shift+Enter`, or F3, move between the matches; Aa, ab and .* are the options). A match in the lines that the diff collapses opens the whole file.
+
 **Files** works like an editor. "Changed" lists the files of the PR, and "All files" is an explorer of the whole repository at the PR head. Ctrl+P (or `t`) opens any file by name, path or letters of it, for example `fpd` for `filterPushDown.cpp`. The open files stay as tabs above the editor. A file that the PR does not change opens at the PR head, and you can select its lines and ask about them too.
 
 Click a line to open the side panel of its hunk: its purpose, its bugs and your questions, with the other details in collapsed sections. `Esc` or `×` closes it. Drag the borders to resize the rail, the side panel, and the two columns of a split diff. Double-click a border to reset it.

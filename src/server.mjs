@@ -28,7 +28,7 @@ const VENDOR = new Map([
   ['/node/tty.mjs', 'node_tty.mjs'],
   ['/node/async_hooks.mjs', 'node_async_hooks.mjs'],
 ]);
-const UI = new Set(['app.mjs', 'views.mjs', 'diff.mjs', 'steps.mjs', 'style.css']);
+const UI = new Set(['app.mjs', 'views.mjs', 'diff.mjs', 'steps.mjs', 'find.mjs', 'style.css']);
 const SUMMARY = 'id, key, status, progress, error, title, base, head, updated_at';
 
 class HttpError extends Error {

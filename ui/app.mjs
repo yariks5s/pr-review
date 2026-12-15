@@ -48,11 +48,6 @@ for (const key of ['tree', 'side']) {
   if (w) document.documentElement.style.setProperty(`--${key}-w`, w);
 }
 
-export const TABS = [
-  ['overview', 'Overview'], ['files', 'Files'], ['walkthrough', 'Walkthrough'], ['bugs', 'Bugs'],
-  ['history', 'History'], ['rounds', 'Since my review'], ['blast', 'Blast radius'], ['pipeline', 'Pipeline'],
-];
-
 export const link = (tab, ...args) => `#/r/${S.id}/${tab}${args.filter((a) => a != null).map((a) => `/${encodeURIComponent(a)}`).join('')}`;
 export const go = (tab, ...args) => (location.hash = link(tab, ...args));
 
@@ -231,9 +226,9 @@ export function onSelect(range) {
 
 // start page
 async function showStart() {
-  $('tabs').hidden = true;
-  for (const id of ['status', 'gh', 'style', 'export', 'again', 'ask', 'share', 'notice']) $(id).hidden = true;
+  for (const id of ['status', 'gh', 'export', 'ask', 'more', 'menu', 'notice']) $(id).hidden = true;
   $('title').textContent = '';
+  $('meta').textContent = '';
   document.title = 'prreview';
   const rows = await api('GET', '/api/reviews');
   const pipelines = () => h('select', { title: 'quick: no Codex review; bugs: only the units and the Codex review' }, (S.config?.pipelines ?? ['full']).map((p) => h('option', { value: p, selected: p === 'full' }, p)));
@@ -273,26 +268,49 @@ function renderHeader() {
   const r = S.data.review;
   $('title').textContent = r.title ?? r.key;
   document.title = `${r.title ?? r.key} · prreview`;
-  Object.assign($('status'), { hidden: false, className: `badge ${r.status}`, textContent: r.status === 'running' && r.progress ? r.progress : r.status, title: r.error ?? '' });
+  const add = S.data.files.reduce((n, f) => n + f.additions, 0), del = S.data.files.reduce((n, f) => n + f.deletions, 0);
+  $('meta').replaceChildren(r.source.number ? `${r.source.owner}/${r.source.repo} #${r.source.number}` : 'local branch', ` · ${S.data.files.length} files · `,
+    h('span', { className: 'plus' }, `+${add}`), ' ', h('span', { className: 'minus' }, `−${del}`));
+  // the status shows only when it asks for attention
+  Object.assign($('status'), { hidden: r.status === 'done', className: `badge ${r.status}`, textContent: r.status === 'running' && r.progress ? r.progress : r.status, title: r.error ?? '' });
   $('gh').hidden = !r.source.number;
   if (r.source.number) $('gh').href = `https://github.com/${r.source.owner}/${r.source.repo}/pull/${r.source.number}`;
   $('ask').hidden = false;
-  $('share').hidden = !r.head;
-  const busy = ['running', 'queued'].includes(r.status);
-  Object.assign($('again'), { hidden: false, textContent: busy ? 'Cancel analysis' : 'Analyze again', className: `small${busy ? '' : ' primary'}`, title: busy ? 'Stop the running analysis' : 'Get the newest commits and run the pipeline again. Unchanged stages come from the cache.' });
+  $('more').hidden = false;
   const drafts = S.data.drafts.filter((d) => !d.exported_at).length;
   Object.assign($('export'), { hidden: !(drafts && r.source.number), textContent: `Export ${drafts} ${drafts === 1 ? 'draft' : 'drafts'}`, title: 'Make a pending GitHub review from the drafts' });
-  $('style').hidden = false;
-  $('style').textContent = S.style === 'split' ? 'Unified view' : 'Split view';
-  const findings = (S.results.codex?.findings ?? []).filter((f) => index().verdict.get(f.id)?.verdict !== 'refuted').length;
-  const counts = { bugs: findings || null, files: S.data.files.length, threads: null };
-  $('tabs').hidden = false;
-  // the Files and Walkthrough tabs open the file and the step that were open last
-  const last = lastFile();
-  const walk = views.lastWalk(app);
-  const href = (tab) => (tab === 'files' && last ? link('files', last) : tab === 'walkthrough' && walk ? link('walkthrough', ...walk) : link(tab));
-  $('tabs').replaceChildren(...TABS.map(([tab, label]) => h('a', { href: href(tab), className: S.tab === tab ? 'on' : '' }, label, counts[tab] ? h('span', { className: 'count' }, counts[tab]) : '')));
   renderNotice();
+}
+
+// the actions that a review needs less often
+function showMenu() {
+  const m = $('menu');
+  if (!m.hidden) return void (m.hidden = true);
+  const busy = ['running', 'queued'].includes(S.data.review.status);
+  const item = (label, hint, fn) => h('button', { onclick: () => { m.hidden = true; fn(); } }, h('span', {}, label), hint ? h('span', { className: 'muted' }, hint) : '');
+  m.replaceChildren(
+    item(busy ? 'Cancel the analysis' : 'Analyze again', busy ? '' : 'new commits, cached stages', analyzeAgain),
+    item('Share…', 'HTML, Markdown, JSON', () => shareDialog()),
+    item(S.style === 'split' ? 'Unified view' : 'Split view', '', toggleStyle),
+    item('Open a file…', 'Ctrl+P', () => quickOpen()),
+    item('Pipeline', 'stages, cost, traces', () => go('pipeline')));
+  const b = $('more').getBoundingClientRect();
+  Object.assign(m.style, { top: `${b.bottom + 4}px`, right: `${innerWidth - b.right}px` });
+  m.hidden = false;
+}
+
+async function analyzeAgain() {
+  const busy = ['running', 'queued'].includes(S.data.review.status);
+  try {
+    if (busy) await api('POST', `/api/reviews/${S.id}/cancel`, {});
+    else await api('POST', `/api/reviews/${S.id}/run`, { pipeline: S.data.run?.pipeline.split(':')[0] ?? 'full' });
+  } catch (err) { toast(err.message); }
+}
+
+function toggleStyle() {
+  S.style = S.style === 'split' ? 'unified' : 'split';
+  localStorage.setItem('diffStyle', S.style);
+  route();
 }
 
 // new commits after the analysis, and results that are still of an older head
@@ -553,7 +571,8 @@ addEventListener('keydown', (e) => {
   S.ctrl = e.ctrlKey || e.metaKey;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p' && S.id) { e.preventDefault(); return quickOpen(); }
   if (e.target.closest?.('input, textarea, select')) return;
-  if (e.key === 'Escape') { $('popover').hidden = true; return; }
+  if (e.key === 'Escape' && !$('popover').hidden) { $('popover').hidden = true; return; }
+  if (e.key === 'Escape') $('menu').hidden = true;
   if (e.key === 't' && !e.ctrlKey && !e.metaKey && !e.altKey && S.id) { e.preventDefault(); return quickOpen(); }
   if ((e.key === 'c' || e.key === '?') && S.selection.length) { e.preventDefault(); return showPopover(); }
   views.onKey?.(app, e);
@@ -565,16 +584,9 @@ addEventListener('mousedown', (e) => {
   const path = e.composedPath();
   if (!$('popover').hidden && !path.includes($('popover')) && !path.some((n) => n.classList?.contains('diffhost'))) $('popover').hidden = true;
 });
-$('share').addEventListener('click', () => shareDialog());
 $('ask').addEventListener('click', () => askDialog({ file: S.tab === 'files' ? S.args[0] ?? S.data?.files[0]?.path ?? null : null }));
-$('again').addEventListener('click', async () => {
-  const busy = ['running', 'queued'].includes(S.data.review.status);
-  try {
-    if (busy) await api('POST', `/api/reviews/${S.id}/cancel`, {});
-    else await api('POST', `/api/reviews/${S.id}/run`, { pipeline: S.data.run?.pipeline.split(':')[0] ?? 'full' });
-    if (!busy) location.hash = link('pipeline');
-  } catch (err) { toast(err.message); }
-});
+$('more').addEventListener('click', (e) => { e.stopPropagation(); showMenu(); });
+addEventListener('click', (e) => { if (!e.composedPath().includes($('menu'))) $('menu').hidden = true; });
 $('export').addEventListener('click', async () => {
   const n = S.data.drafts.filter((d) => !d.exported_at).length;
   if (!confirm(`Make a pending GitHub review with ${n} draft ${n === 1 ? 'comment' : 'comments'}? It stays pending until you submit it on GitHub.`)) return;
@@ -583,11 +595,6 @@ $('export').addEventListener('click', async () => {
     toast(`Pending review ${res.id} with ${res.comments} ${res.comments === 1 ? 'comment' : 'comments'}. Submit it on GitHub.`, 8000);
     await reload();
   } catch (err) { toast(err.message, 8000); }
-});
-$('style').addEventListener('click', () => {
-  S.style = S.style === 'split' ? 'unified' : 'split';
-  localStorage.setItem('diffStyle', S.style);
-  route();
 });
 addEventListener('hashchange', () => route().catch((err) => toast(err.message)));
 api('GET', '/api/config').then((c) => (S.config = c)).finally(() => route().catch((err) => toast(err.message)));

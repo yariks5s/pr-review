@@ -4,7 +4,6 @@ import { patchOf, splitByStep } from './steps.mjs';
 
 const ON = { view: null, key: null }; // the current diff view and the key handler of the tab
 
-const kindBadge = (k) => k && `<span class="badge">${k}</span>`;
 const fileOfHunk = (id) => id.slice(0, id.lastIndexOf('#'));
 const lineRange = (hk, side) => (side === 'deletions' ? [hk.oldStart, hk.oldStart + Math.max(hk.oldLines, 1) - 1] : [hk.newStart, hk.newStart + Math.max(hk.newLines, 1) - 1]);
 
@@ -43,25 +42,65 @@ function layout(app, ...parts) {
   app.$('main').replaceChildren(...parts);
 }
 
+// a review page: the rail on the left, then the parts; `current` is the open step or file
+function page(app, current, ...parts) {
+  layout(app, rail(app, current), gutter(app, 'tree'), ...parts);
+}
+
+// ---------- the rail ----------
+
+const TOOLS = [['history', 'History'], ['rounds', 'Since my review'], ['blast', 'Blast radius'], ['pipeline', 'Pipeline']];
+const lastStory = new Map(); // review id -> the hash of the last story page
+
+// the rail: the story (overview, bugs and the steps), or the files
+function rail(app, current) {
+  const { S, h, index } = app;
+  const mode = S.tab === 'files' ? 'files' : 'story';
+  if (mode === 'story') lastStory.set(S.id, location.hash);
+  const file = app.lastFile();
+  const nav = h('nav', { id: 'rail' }, h('div', { className: 'railbar' },
+    h('div', { className: 'seg' },
+      h('a', { className: mode === 'story' ? 'on' : '', href: lastStory.get(S.id) ?? app.link('overview') }, 'Story'),
+      h('a', { className: mode === 'files' ? 'on' : '', href: file ? app.link('files', file) : app.link('files') }, 'Files', h('span', { className: 'count' }, S.data.files.length))),
+    h('button', { className: 'icon', title: 'Open a file of the repository (Ctrl+P)', onclick: () => app.quickOpen() }, '⌕')));
+  if (mode === 'files') {
+    const tree = localStorage.getItem('treeMode') ?? 'changed';
+    const set = (m) => { localStorage.setItem('treeMode', m); app.$('rail').replaceWith(rail(app, current)); };
+    nav.append(h('div', { className: 'subseg' },
+      h('a', { className: tree === 'changed' ? 'on' : '', onclick: () => set('changed') }, 'Changed'),
+      h('a', { className: tree === 'all' ? 'on' : '', onclick: () => set('all') }, 'All files')));
+    if (tree === 'all') explorer(app, nav, current);
+    else changedFiles(app, nav, current);
+    return nav;
+  }
+  const ix = index();
+  const bugs = (S.results.codex?.findings ?? []).filter((f) => ix.verdict.get(f.id)?.verdict !== 'refuted').length;
+  const item = (tab, label, count) => h('a', { className: `item${S.tab === tab ? ' on' : ''}`, href: app.link(tab) }, h('span', { className: 'grow' }, label), count ? h('span', { className: 'count bad' }, count) : '');
+  nav.append(item('overview', 'Overview'), item('bugs', 'Bugs', bugs));
+  const steps = S.results.story?.steps ?? [];
+  nav.append(h('div', { className: 'label' }, 'Steps'));
+  if (!steps.length) nav.append(h('div', { className: 'muted', style: 'padding:2px 14px' }, 'The story is not ready yet.'));
+  steps.forEach((s, i) => {
+    const ids = new Set(s.units.flatMap((id) => S.results.units?.units.find((u) => u.unit_id === id)?.hunks ?? []));
+    const hunks = [...ids].map((id) => ix.hunks.get(id)).filter(Boolean);
+    const files = new Set(hunks.map((hk) => hk.path)).size;
+    const add = hunks.reduce((n, hk) => n + hk.added.length, 0), del = hunks.reduce((n, hk) => n + hk.deleted.length, 0);
+    const done = hunks.length && hunks.every((hk) => ix.viewed.has(hk.hash));
+    nav.append(h('a', { className: `stepitem${S.tab === 'walkthrough' && current === i ? ' on' : ''}${done ? ' done' : ''}`, href: app.link('walkthrough', i), title: s.title },
+      h('span', { className: 'num' }, done ? '✓' : i + 1),
+      h('span', { className: 'body' }, h('span', { className: 't' }, s.title),
+        h('span', { className: 'm' }, `${files} ${files === 1 ? 'file' : 'files'}`, h('span', { className: 'plus' }, ` +${add}`), h('span', { className: 'minus' }, ` −${del}`), s.mechanical ? ' · mechanical' : ''))));
+  });
+  nav.append(h('div', { className: 'tools' }, TOOLS.map(([tab, label]) => item(tab, label))));
+  return nav;
+}
+
 function evidenceNode(app, e) {
   const { h } = app;
   const ref = e.type === 'commit' ? `commit ${e.ref.slice(0, 10)}` : e.type === 'code' ? e.ref : e.type === 'pr_body' ? 'PR description' : e.ref;
   const target = /^https:\/\//.test(e.ref) ? h('a', { href: e.ref, target: '_blank', rel: 'noopener' }, ref)
     : e.type === 'code' ? h('a', { onclick: () => { const m = /^(.+?):(\d+)(?:-(\d+))?$/.exec(e.ref); if (m) app.openSource(m[1], +m[2], 'head', [+m[2], +(m[3] ?? m[2])]); } }, ref) : ref;
   return h('div', {}, h('div', { className: 'muted', style: 'font-size:12px' }, e.type, ' · ', target), h('div', { className: `quote${e.reason ? ' bad' : ''}`, title: e.reason ?? '' }, e.quote));
-}
-
-function unitCard(app, u, { compact = false } = {}) {
-  const { h, badge } = app;
-  if (!u) return h('div', { className: 'muted' }, 'No intent card: the units stage did not run yet.');
-  return h('div', { className: 'card' },
-    h('div', { className: 'head' }, h('span', { className: 't' }, `${u.unit_id} · ${u.title}`), badge(u.kind, 'unknown'), badge(`why: ${u.why_source}`, u.why_source)),
-    h('div', {}, u.what),
-    u.why ? h('div', { style: 'margin-top:4px' }, h('b', {}, 'Why: '), u.why) : h('div', { className: 'muted', style: 'margin-top:4px' }, 'Motivation unknown.'),
-    u.downgraded ? h('div', { className: 'muted', style: 'font-size:12px' }, 'The model said "stated", but no quote of the author passed the check.') : '',
-    compact ? '' : u.evidence.map((e) => evidenceNode(app, e)),
-    !compact && u.responds_to_review?.length ? h('div', { style: 'margin-top:4px' }, 'Responds to review: ', u.responds_to_review.map((url, i) => h('a', { href: url, target: '_blank', rel: 'noopener' }, `thread ${i + 1} `))) : '',
-    !compact && u.questions_for_author?.length ? h('div', { style: 'margin-top:4px' }, h('b', {}, 'Questions for the author'), h('ul', {}, u.questions_for_author.map((q) => h('li', {}, q)))) : '');
 }
 
 function commitRow(app, c, i) {
@@ -75,143 +114,85 @@ function commitRow(app, c, i) {
 
 // ---------- overview ----------
 
-function squarify(items, x, y, w, hgt) {
-  // items: [{value}] sorted by value desc; returns [{item, x, y, w, h}]
-  const out = [];
-  let rest = items.filter((i) => i.value > 0);
-  const total = rest.reduce((n, i) => n + i.value, 0);
-  const scale = (w * hgt) / (total || 1);
-  const worst = (row, side) => {
-    const s = row.reduce((n, i) => n + i.value * scale, 0);
-    return Math.max(...row.map((i) => Math.max((side * side * i.value * scale) / (s * s), (s * s) / (side * side * i.value * scale))));
-  };
-  while (rest.length) {
-    const side = Math.min(w, hgt);
-    let row = [rest[0]];
-    let i = 1;
-    while (i < rest.length && worst([...row, rest[i]], side) <= worst(row, side)) row.push(rest[i++]);
-    rest = rest.slice(i);
-    const s = row.reduce((n, it) => n + it.value * scale, 0);
-    const thick = s / side;
-    let off = 0;
-    for (const it of row) {
-      const len = (it.value * scale) / thick;
-      out.push(w >= hgt ? { item: it, x, y: y + off, w: thick, h: len } : { item: it, x: x + off, y, w: len, h: thick });
-      off += len;
-    }
-    if (w >= hgt) { x += thick; w -= thick; } else { y += thick; hgt -= thick; }
-  }
-  return out;
+// a collapsible card; its open state is remembered for each kind of card
+function card(app, key, title, extra, body, open = true) {
+  const { h } = app;
+  const saved = localStorage.getItem(`card:${key}`);
+  const node = h('details', { className: 'panel', open: saved == null ? open : saved === '1' },
+    h('summary', {}, h('span', { className: 't' }, title), extra ?? ''), h('div', { className: 'panel-body' }, body));
+  node.addEventListener('toggle', () => localStorage.setItem(`card:${key}`, node.open ? '1' : '0'));
+  return node;
 }
 
-function treemap(app) {
-  const { S } = app;
-  const scores = S.results.risk?.files ?? {};
-  const items = S.data.files.map((f) => ({ value: f.additions + f.deletions || 1, f })).sort((a, b) => b.value - a.value);
-  const W = 1060, H = 300;
-  const NS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(NS, 'svg');
-  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-  svg.setAttribute('width', '100%');
-  for (const r of squarify(items, 0, 0, W, H)) {
-    const g = document.createElementNS(NS, 'g');
-    g.style.cursor = 'pointer';
-    g.addEventListener('click', () => app.go('files', r.item.f.path));
-    const rect = document.createElementNS(NS, 'rect');
-    Object.entries({ x: r.x + 1, y: r.y + 1, width: Math.max(0, r.w - 2), height: Math.max(0, r.h - 2), rx: 4, fill: scores[r.item.f.path] == null ? 'var(--panel2)' : riskColor(scores[r.item.f.path]), 'fill-opacity': 0.55 }).forEach(([k, v]) => rect.setAttribute(k, v));
-    const title = document.createElementNS(NS, 'title');
-    title.textContent = `${r.item.f.path}\n+${r.item.f.additions} −${r.item.f.deletions}\nrisk: ${scores[r.item.f.path] ?? 'not scored'}`;
-    g.append(rect, title);
-    if (r.w > 60 && r.h > 18) {
-      const t = document.createElementNS(NS, 'text');
-      t.setAttribute('x', r.x + 6); t.setAttribute('y', r.y + 15);
-      t.textContent = r.item.f.path.split('/').pop().slice(0, Math.floor(r.w / 7));
-      g.append(t);
-    }
-    svg.append(g);
-  }
-  return svg;
+// the files of some hunks as short links, one per file
+function fileChips(app, hunkIds) {
+  const { h, index } = app;
+  const ix = index();
+  const first = new Map();
+  for (const id of hunkIds) if (ix.hunks.has(id) && !first.has(fileOfHunk(id))) first.set(fileOfHunk(id), id);
+  return h('span', { className: 'chips' }, [...first].map(([path, id]) => h('a', { className: 'chip mono', href: app.link('files', path, id), title: path }, path.split('/').pop())));
 }
 
 // the questions about the whole PR, with a field to ask one
 function prQuestions(app) {
   const { S, h, api, toast } = app;
   const list = S.data.threads.filter((t) => t.kind === 'pr');
-  const input = h('input', { className: 'grow', placeholder: 'Ask about the whole PR or the code base, for example: Is anything missing from this PR?', onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Enter') send(); } });
+  const input = h('input', { className: 'grow', placeholder: 'Ask about the whole PR or the code base', onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Enter') send(); } });
   const send = async () => {
     if (!input.value.trim()) return;
     try { await api('POST', `/api/reviews/${S.id}/threads`, { scope: 'pr', question: input.value.trim() }); input.value = ''; await app.reload(); } catch (err) { toast(err.message); }
   };
-  return h('div', { style: 'margin-top:14px' }, h('div', { className: 'row' }, input, h('button', { className: 'primary', onclick: send }, 'Ask')),
-    list.length ? [h('h3', {}, 'Questions about the PR'), list.map((t) => app.threadNode(t))] : '');
+  return h('div', {}, list.map((t) => app.threadNode(t)), h('div', { className: 'row' }, input, h('button', { onclick: send }, 'Ask')));
 }
 
 export function overview(app) {
   const { S, h, badge, index } = app;
-  const { review, github, files, commits, run } = S.data;
+  const { review, github, commits, run } = S.data;
   const r = S.results;
   const ix = index();
-  const firstHunk = (u) => u?.hunks[0];
   const unitLink = (id) => {
     const u = r.units?.units.find((x) => x.unit_id === id);
-    return u ? h('a', { href: app.link('files', fileOfHunk(firstHunk(u)), firstHunk(u)) }, `${id} · ${u.title}`) : id;
+    return u ? h('a', { href: app.link('files', fileOfHunk(u.hunks[0]), u.hunks[0]) }, u.title) : id;
   };
   const findings = r.codex?.findings ?? [];
   const live = findings.filter((f) => ix.verdict.get(f.id)?.verdict !== 'refuted');
   const failed = (run?.stages ?? []).filter((s) => s.status === 'failed');
-  const add = files.reduce((n, f) => n + f.additions, 0), del = files.reduce((n, f) => n + f.deletions, 0);
   const notMentioned = r.scope?.not_mentioned ?? [], unrelated = r.scope?.unrelated ?? [];
   const unexplained = (r.units?.units ?? []).filter((u) => u.why_source === 'unknown');
-  layout(app, h('div', { className: 'page' }, h('div', { className: 'inner' },
-    h('div', { className: 'row' },
-      github ? h('span', {}, `#${github.pr.number} by `, h('b', {}, github.pr.author), ` into ${github.pr.base}`) : h('span', { className: 'muted' }, 'local review'),
-      h('span', { className: 'muted' }, `${commits.length} commits · ${files.length} files · `), h('span', { className: 'plus mono' }, `+${add}`), h('span', { className: 'minus mono' }, `−${del}`),
-      (github?.pr.labels ?? []).map((l) => badge(l, 'unknown'))),
-    failed.length ? h('div', { className: 'card', style: 'margin-top:10px' }, h('b', { className: 'error' }, `${failed.length} stages failed: `), failed.map((s) => s.stage).join(', '), ' · ', h('a', { href: app.link('pipeline') }, 'open the pipeline')) : '',
-    prQuestions(app),
-    h('h3', {}, 'Summary'),
-    r.summary ? h('div', {}, h('p', {}, r.summary.goal),
-      r.summary.top_risks.length ? h('div', {}, h('b', {}, 'Top risks'), h('ul', {}, r.summary.top_risks.map((x) => h('li', {}, x.text, ' ', x.hunks.filter((id) => ix.hunks.has(id)).map((id) => h('a', { href: app.link('files', fileOfHunk(id), id), className: 'mono', style: 'margin-left:6px' }, id)))))) : '',
-      r.summary.questions_for_author.length ? h('div', {}, h('b', {}, 'Questions for the author'), h('ul', {}, r.summary.questions_for_author.map((q) => h('li', {}, q)))) : '')
-      : h('p', { className: 'muted' }, 'The summary stage did not run yet.'),
-    h('h3', {}, `Bugs (${live.length})`),
-    r.codex ? (live.length ? h('ul', {}, live.map((f) => h('li', {}, badge(f.severity), ' ', badge(ix.verdict.get(f.id)?.verdict ?? 'not verified', ix.verdict.get(f.id)?.verdict ?? 'unknown'), ' ', h('a', { href: app.link('bugs', f.id) }, f.title))))
-      : h('p', { className: 'muted' }, 'Codex found no bugs.')) : h('p', { className: 'muted' }, 'The Codex review did not run yet.'),
-    findings.length > live.length ? h('p', { className: 'muted' }, `${findings.length - live.length} findings were refuted by the verification.`) : '',
-    h('h3', {}, 'Story'),
-    r.story ? h('ol', {}, r.story.steps.map((s, i) => h('li', {}, h('a', { href: app.link('walkthrough', i) }, s.title), s.mechanical ? h('span', { className: 'muted' }, ' (mechanical)') : '')))
-      : h('p', { className: 'muted' }, 'The story stage did not run yet.'),
-    h('h3', {}, 'Risk by file'),
-    h('div', { className: 'legend' }, h('span', {}, 'size: changed lines'), h('span', {}, 'color: risk, green to red'), r.risk ? '' : h('span', {}, '(the risk stage did not run yet)')),
-    treemap(app),
-    h('h3', {}, 'Unexplained changes'),
-    unexplained.length || notMentioned.length || unrelated.length ? h('ul', {},
-      unexplained.map((u) => h('li', {}, badge('motivation unknown', 'unknown'), ' ', unitLink(u.unit_id))),
-      notMentioned.map((x) => h('li', {}, badge('not in the description', 'inferred'), ' ', unitLink(x.unit_id), h('span', { className: 'muted' }, ` — ${x.reason}`))),
-      unrelated.map((x) => h('li', {}, badge('unrelated to the goal', 'failed'), ' ', unitLink(x.unit_id), h('span', { className: 'muted' }, ` — ${x.reason}`))))
-      : h('p', { className: 'muted' }, r.units ? 'Each change unit has a motivation.' : 'The units stage did not run yet.'),
-    h('h3', {}, 'Checklist'),
-    r.checklist ? (r.checklist.items.length ? h('table', {}, r.checklist.items.map((x) => h('tr', {}, h('td', {}, badge(x.verdict)), h('td', {}, app.md(x.item), h('div', { className: 'muted' }, x.explanation), x.evidence.map((e) => evidenceNode(app, e))))))
-      : h('p', { className: 'muted' }, r.checklist.note)) : h('p', { className: 'muted' }, 'The checklist stage did not run yet.'))));
+  const nUnexplained = unexplained.length + notMentioned.length + unrelated.length;
+  const checks = r.checklist?.items ?? [];
+  const verdicts = ['fail', 'pass', 'not_applicable'].map((v) => [v, checks.filter((x) => x.verdict === v).length]).filter(([, n]) => n);
+  const pill = (text, cls = 'unknown') => h('span', { className: `badge ${cls}` }, text);
+  const notYet = (stage) => h('p', { className: 'muted' }, `The ${stage} stage did not run yet.`);
+  const walk = lastWalk(app);
+  page(app, null, h('div', { className: 'page' }, h('div', { className: 'inner narrow' },
+    h('div', { className: 'kicker' }, github ? ['by ', h('b', {}, github.pr.author), ` into ${github.pr.base} · ${commits.length} commits`] : `local review · ${commits.length} commits`,
+      (github?.pr.labels ?? []).map((l) => pill(l))),
+    h('h1', {}, github ? h('span', { className: 'muted' }, `#${github.pr.number} `) : '', review.title ?? review.key),
+    failed.length ? h('div', { className: 'warn' }, `${failed.length} ${failed.length === 1 ? 'stage' : 'stages'} failed: ${failed.map((s) => s.stage).join(', ')}. `, h('a', { href: app.link('pipeline') }, 'Open the pipeline')) : '',
+    card(app, 'summary', 'Summary', null, r.summary ? [h('p', {}, r.summary.goal),
+      h('div', { className: 'row' }, r.story ? h('a', { className: 'btn primary', href: walk ? app.link('walkthrough', ...walk) : app.link('walkthrough', 0) }, walk ? 'Continue the walkthrough' : 'Start the walkthrough') : '',
+        h('a', { className: 'btn', href: app.link('files') }, 'Changed files'))] : notYet('summary')),
+    card(app, 'risks', 'Top risks', r.summary?.top_risks.length ? pill(r.summary.top_risks.length) : null,
+      r.summary ? (r.summary.top_risks.length ? h('ul', { className: 'list' }, r.summary.top_risks.map((x) => h('li', {}, app.md(x.text), fileChips(app, x.hunks)))) : h('p', { className: 'muted' }, 'No risks named.')) : notYet('summary')),
+    card(app, 'bugs', 'Bugs', r.codex ? pill(live.length ? `${live.length} to check` : 'none', live.length ? 'failed' : 'done') : null,
+      r.codex ? [live.length ? h('div', {}, live.map((f) => h('a', { className: 'bugrow', href: app.link('bugs', f.id) }, pill(f.severity, f.severity), h('span', { className: 'grow' }, f.title), pill(ix.verdict.get(f.id)?.verdict ?? 'not verified', ix.verdict.get(f.id)?.verdict ?? 'unknown'))))
+        : h('p', { className: 'muted' }, 'Codex found no bugs.'),
+        findings.length > live.length ? h('p', { className: 'muted' }, `The verification refuted ${findings.length - live.length} more.`) : ''] : notYet('Codex review'), live.length > 0),
+    r.summary?.questions_for_author.length ? card(app, 'questions', 'Questions for the author', pill(r.summary.questions_for_author.length), h('ul', { className: 'list' }, r.summary.questions_for_author.map((q) => h('li', {}, app.md(q)))), false) : '',
+    r.units || r.scope ? card(app, 'unexplained', 'Unexplained changes', pill(nUnexplained || 'none', nUnexplained ? 'inferred' : 'done'),
+      nUnexplained ? h('ul', { className: 'list' },
+        unexplained.map((u) => h('li', {}, unitLink(u.unit_id), h('span', { className: 'muted' }, ' · no motivation found'))),
+        notMentioned.map((x) => h('li', {}, unitLink(x.unit_id), h('span', { className: 'muted' }, ` · not in the description: ${x.reason}`))),
+        unrelated.map((x) => h('li', {}, unitLink(x.unit_id), h('span', { className: 'muted' }, ` · unrelated to the goal: ${x.reason}`))))
+        : h('p', { className: 'muted' }, 'Each change has a motivation.'), false) : '',
+    r.checklist ? card(app, 'checklist', 'Checklist', h('span', { className: 'pills' }, verdicts.map(([v, n]) => pill(`${n} ${v.replace('_', ' ')}`, v))),
+      checks.length ? h('div', {}, checks.map((x) => h('div', { className: 'check' }, pill(x.verdict.replace('_', ' '), x.verdict), h('div', { className: 'grow' }, app.md(x.item), h('div', { className: 'muted' }, x.explanation)))))
+        : h('p', { className: 'muted' }, r.checklist.note), false) : '',
+    card(app, 'ask', 'Questions about the PR', S.data.threads.some((t) => t.kind === 'pr') ? pill(S.data.threads.filter((t) => t.kind === 'pr').length) : null, prQuestions(app), S.data.threads.some((t) => t.kind === 'pr')))));
 }
 
 // ---------- files ----------
-
-// the left panel: the changed files, or an explorer of the whole repository at the head
-function treeNode(app, current) {
-  const { S, h } = app;
-  const mode = localStorage.getItem('treeMode') ?? 'changed';
-  const setMode = (m) => { localStorage.setItem('treeMode', m); app.$('tree').replaceWith(treeNode(app, current)); };
-  const tree = h('nav', { id: 'tree' },
-    h('div', { className: 'treebar' },
-      h('button', { className: `small${mode === 'changed' ? ' primary' : ''}`, onclick: () => setMode('changed') }, `Changed ${S.data.files.length}`),
-      h('button', { className: `small${mode === 'all' ? ' primary' : ''}`, onclick: () => setMode('all') }, 'All files'),
-      h('span', { className: 'grow' }),
-      h('button', { className: 'small', title: 'Open any file of the repository (Ctrl+P or t)', onclick: () => app.quickOpen() }, '⌕ Open')));
-  if (mode === 'all') explorer(app, tree, current);
-  else changedFiles(app, tree, current);
-  return tree;
-}
 
 function changedFiles(app, tree, current) {
   const { S, h, index } = app;
@@ -225,7 +206,7 @@ function changedFiles(app, tree, current) {
     byDir.get(dir).push(f);
   }
   for (const [dir, list] of byDir) {
-    if (dir) tree.append(h('div', { className: 'dir mono' }, `${dir}/`));
+    if (dir) tree.append(h('div', { className: 'dir mono ellipsis', title: dir }, `${dir}/`));
     for (const f of list) {
       const left = f.hunks.filter((hk) => !ix.viewed.has(hk.hash)).length;
       const d = desc.get(f.path);
@@ -292,6 +273,7 @@ function openTabs(app, current) {
   const save = () => { try { localStorage.setItem(tabsKey(app), JSON.stringify(tabs)); } catch {} };
   save();
   const strip = h('div', { className: 'tabsbar' });
+  if (tabs.length < 2) return strip;
   for (const path of tabs) {
     const changed = app.S.data.files.some((f) => f.path === path);
     strip.append(h('a', { className: `tab${path === current ? ' on' : ''}${changed ? '' : ' outside'}`, href: app.link('files', path), title: `${path}${changed ? '' : '\nnot changed in this PR'}` },
@@ -373,17 +355,16 @@ function section(app, key, title, count, body, open = false) {
   return node;
 }
 
-function sidePanel(app, path, hunk, file) {
+// the side panel of a hunk, or of the file with `hunk` null; `close` hides it
+function sidePanel(app, path, hunk, file, close) {
   const { S, h, badge, index, api, short } = app;
   const ix = index();
-  const side = h('aside', { id: 'side' });
+  const side = h('aside', { id: 'side' }, h('button', { className: 'icon close', title: 'Close (Esc)', onclick: close }, '×'));
   const add = (...children) => side.append(h('div', {}, ...children));
   const f = S.data.files.find((x) => x.path === path);
   const desc = (S.results.files?.files ?? []).find((x) => x.path === path);
-  const fileThreads = fileQuestions(app, path);
   if (!hunk) {
-    add(h('h3', {}, 'File'), desc ? h('div', {}, desc.summary, ' ', badge(desc.kind, 'unknown')) : h('div', { className: 'muted' }, 'No description yet.'),
-      h('p', { className: 'muted', style: 'font-size:12px' }, 'Click a line to see its hunk. Select lines to ask a question.'), fileThreads);
+    add(h('h3', {}, 'File'), desc ? h('div', {}, desc.summary, ' ', badge(desc.kind, 'unknown')) : h('div', { className: 'muted' }, 'No description yet.'), fileQuestions(app, path));
     return side;
   }
   const hk = ix.hunks.get(hunk);
@@ -432,7 +413,6 @@ function sidePanel(app, path, hunk, file) {
       : h('div', { className: 'muted', style: 'margin:8px 0' }, 'No intent card yet.'),
     findings.length ? h('div', { className: 'bugs-here' }, findings.map((fd) => h('div', {}, badge(fd.severity), ' ', h('a', { href: app.link('bugs', fd.id) }, fd.title)))) : '',
     threads.length ? threads.map((t) => app.threadNode(t)) : '',
-    fileThreads,
     // the rest is collapsed
     unit ? section(app, 'intent', 'Intent details', unit.evidence.length ? `· ${unit.evidence.length} quotes` : null, details) : '',
     unit?.questions_for_author?.length ? section(app, 'questions', 'Questions for the author', unit.questions_for_author.length, h('ul', {}, unit.questions_for_author.map((q) => h('li', {}, q)))) : '',
@@ -463,14 +443,14 @@ export async function files(app, { refresh }) {
   // a link from an answer or the blast radius can point at a file that the PR does not change
   if (path && !S.data.files.some((f) => f.path === path)) return outsideFile(app, path, range);
   if (!path || !S.data.files.some((f) => f.path === path)) path = S.data.files[0]?.path;
-  if (!path) return layout(app, h('div', { className: 'empty' }, 'The PR has no changed files.'));
+  if (!path) return page(app, null, h('div', { className: 'empty grow' }, 'The PR has no changed files.'));
   const hunkFromTarget = target && ix.hunks.has(target) ? target : null;
 
   // a refresh keeps the diff and replaces the tree and the side panel
   if (refresh && ON.view && ON.path === path && ON.style === S.style && S.data.review.head === ON.head && ON.target === target) {
     const file = await app.fileData(path);
-    app.$('tree').replaceWith(treeNode(app, path));
-    app.$('side').replaceWith(sidePanel(app, path, ON.hunk, file));
+    app.$('rail').replaceWith(rail(app, path));
+    if (ON.sideOpen) app.$('side').replaceWith(sidePanel(app, path, ON.hunk, file, ON.closeSide));
     ON.view.setNotes(fileNotes(app, path, file));
     return;
   }
@@ -479,20 +459,40 @@ export async function files(app, { refresh }) {
   const desc = (S.results.files?.files ?? []).find((x) => x.path === path);
   const host = h('div', { className: 'diffhost' });
   const bar = h('div', { className: 'riskbar' });
+  const viewedAll = f.hunks.length && f.hunks.every((hk) => ix.viewed.has(hk.hash));
+  const questions = S.data.threads.filter((t) => t.kind === 'file' && t.anchor.file === path).length;
   const center = h('section', { id: 'center' },
     openTabs(app, path),
-    h('div', { className: 'filebar' }, h('span', { className: `st ${f.status}` }, f.status), h('b', { className: 'mono ellipsis' }, f.oldPath ? `${f.oldPath} → ${f.path}` : f.path),
-      desc ? h('span', { className: 'muted ellipsis grow', title: desc.summary }, desc.summary) : h('span', { className: 'grow' }),
-      h('button', { className: 'small', onclick: async () => { for (const hk of f.hunks) await app.api('POST', `/api/reviews/${S.id}/viewed`, { hash: hk.hash, viewed: true }); await app.reload(); } }, 'Mark file viewed'),
-      f.status !== 'D' ? h('button', { className: 'small', title: 'Show the unchanged lines too', onclick: () => { S.wholeFile = !S.wholeFile; files(app, { refresh: false }); } }, S.wholeFile ? 'Changes only' : 'Whole file') : '',
-      h('button', { className: 'small', onclick: () => app.askDialog({ file: path }) }, 'Ask about this file')),
+    // the diff shows the path; the bar tells what the file does
+    h('div', { className: 'filebar' }, f.oldPath ? h('span', { className: 'muted mono ellipsis', title: `${f.oldPath} → ${f.path}` }, `from ${f.oldPath.split('/').pop()}`) : '',
+      desc ? h('span', { className: 'ellipsis grow', title: desc.summary }, desc.summary) : h('span', { className: 'grow muted' }, 'No description yet.'),
+      h('button', { className: 'ghost', title: 'Ask about this file', onclick: () => app.askDialog({ file: path }) }, 'Ask'),
+      questions ? h('button', { className: 'ghost', title: 'The questions about this file', onclick: () => openSide(null) }, `Questions ${questions}`) : '',
+      f.status !== 'D' ? h('button', { className: 'ghost', title: 'Show the unchanged lines too', onclick: () => { S.wholeFile = !S.wholeFile; files(app, { refresh: false }); } }, S.wholeFile ? 'Changes only' : 'Whole file') : '',
+      h('button', { className: viewedAll ? 'ok' : '', title: 'Mark all hunks of the file viewed', onclick: async () => { for (const hk of f.hunks) await app.api('POST', `/api/reviews/${S.id}/viewed`, { hash: hk.hash, viewed: !viewedAll }); await app.reload(); } }, viewedAll ? '✓ Viewed' : 'Mark viewed')),
     h('div', { className: 'diffwrap' }, host, bar));
-  layout(app, treeNode(app, path), gutter(app, 'tree'), center, gutter(app, 'side'), h('aside', { id: 'side' }, h('div', { className: 'empty' }, 'Loading…')));
-  Object.assign(ON, { path, style: S.style, head: S.data.review.head, hunk: hunkFromTarget, target });
+  // the side panel opens for a clicked hunk and closes with × or Esc
+  const sideGutter = gutter(app, 'side');
+  const side = h('aside', { id: 'side' });
+  sideGutter.hidden = side.hidden = true;
+  page(app, path, center, sideGutter, side);
+  let file = null;
+  const openSide = (id) => {
+    ON.hunk = id;
+    ON.sideOpen = true;
+    app.$('side').replaceWith(sidePanel(app, path, id, file, ON.closeSide));
+    sideGutter.hidden = false;
+  };
+  ON.closeSide = () => {
+    ON.sideOpen = false;
+    ON.hunk = null;
+    app.$('side').hidden = sideGutter.hidden = true;
+  };
+  Object.assign(ON, { path, style: S.style, head: S.data.review.head, hunk: hunkFromTarget, target, sideOpen: false });
   app.setLastFile(path);
   if (f.binary) return host.replaceChildren(h('div', { className: 'empty' }, 'Binary file.'));
 
-  const file = await app.fileData(path);
+  file = await app.fileData(path);
   if (ON.path !== path) return;
   const prov = { additions: new Map(), deletions: new Map() };
   for (const s of ['additions', 'deletions']) for (const [a, b, sha] of file.provenance[s]) for (let l = a; l <= b; l++) prov[s].set(l, sha);
@@ -506,10 +506,7 @@ export async function files(app, { refresh }) {
   const outsideHunks = range && !f.hunks.some((hk) => range[0] <= hk.newStart + hk.newLines + 3 && range[1] >= hk.newStart - 3);
   const css = rangeCss([...stripeRanges, ...viewedRanges, ...selected, ...linked], 'diff', S.style);
   const tip = app.$('tip');
-  const selectHunk = (id) => {
-    ON.hunk = id;
-    app.$('side').replaceWith(sidePanel(app, path, id, file));
-  };
+  const selectHunk = openSide;
   ON.view = mountView(host, { kind: 'diff', name: f.path, oldName: f.oldPath ?? f.path, old: file.old, new: file.new }, {
     style: S.style, css, expand: S.wholeFile || outsideHunks, notes: fileNotes(app, path, file), renderNote: (n) => renderNote(app, n),
     onLineEnter: (l) => {
@@ -548,12 +545,14 @@ export async function files(app, { refresh }) {
       else if (e.key === 'j' && all[fi + 1]) app.go('files', all[fi + 1].path, all[fi + 1].hunks[0].id);
       else if (e.key === 'k' && fi > 0) app.go('files', all[fi - 1].path, all[fi - 1].hunks.at(-1).id);
     }
+    if (e.key === 'Escape' && ON.sideOpen) ON.closeSide();
     if (e.key === 'v' && ON.hunk) {
       const hk = ix.hunks.get(ON.hunk);
       app.api('POST', `/api/reviews/${S.id}/viewed`, { hash: hk.hash, viewed: !ix.viewed.has(hk.hash) }).then(() => app.reload());
     }
   };
-  selectHunk(hunkFromTarget ?? (range && hunkAt('additions', range[0])?.id) ?? null);
+  const first = hunkFromTarget ?? (range && hunkAt('additions', range[0])?.id);
+  if (first) selectHunk(first);
   const goal = hunkFromTarget ? ix.hunks.get(hunkFromTarget).newStart + 2 : range ? range[0] : null;
   if (goal) setTimeout(() => ON.view?.scrollTo(goal), 150);
   else keepScroll(app, host, path);
@@ -576,9 +575,7 @@ async function outsideFile(app, path, range) {
     h('div', { className: 'filebar' }, h('b', { className: 'mono ellipsis' }, path), badge('not changed in this PR', 'unknown'), h('span', { className: 'grow' }),
       h('span', { className: 'muted' }, `PR head ${app.short(S.data.review.head)}`), h('button', { className: 'small', onclick: () => app.askDialog({ file: path }) }, 'Ask about this file')),
     h('div', { className: 'diffwrap' }, host));
-  const side = h('aside', { id: 'side' }, h('h3', {}, 'File'), h('p', { className: 'muted' }, 'The PR does not change this file. The view shows it at the PR head.'),
-    h('p', {}, h('a', { href: app.link('files', S.data.files[0]?.path) }, 'Back to the changed files')), fileQuestions(app, path));
-  layout(app, treeNode(app, path), gutter(app, 'tree'), center, gutter(app, 'side'), side);
+  page(app, path, center);
   Object.assign(ON, { path, target: range ? `L${range[0]}` : null });
   app.setLastFile(path);
   try {
@@ -620,16 +617,23 @@ function stepItem(app, n, f, file) {
     : { kind: 'diff', name: f.path, oldName: f.oldPath ?? f.path, old: file.old, new: file.new };
 }
 
+// the intent of a change unit inside the diff: two lines, a click shows all
+function unitNote(app, u) {
+  const { h } = app;
+  const body = h('div', { className: 'clamp' }, u.what, u.why ? [' ', h('b', {}, 'Why: '), u.why] : '');
+  return h('div', { className: 'pr-note step', title: 'Click to show all', onclick: () => body.classList.toggle('clamp') },
+    h('div', { className: 'h' }, u.title, ' ', h('span', { className: `badge ${u.why_source}` }, `why: ${u.why_source}`)), body);
+}
+
 export async function walkthrough(app, { refresh } = {}) {
   const { S, h, index } = app;
   const ix = index();
   const steps = S.results.story?.steps;
-  if (!steps) return layout(app, h('div', { className: 'empty' }, 'The story stage did not run yet.'));
+  if (!steps) return page(app, null, h('div', { className: 'empty grow' }, 'The story stage did not run yet.'));
   // the tab with no step opens the step and the file that were open last
   const args = S.args.length ? S.args : (lastWalk(app) ?? []);
   const n = Math.min(Math.max(0, +(args[0] ?? 0)), steps.length - 1);
   const step = steps[n];
-  const units = step.units.map((id) => S.results.units.units.find((u) => u.unit_id === id)).filter(Boolean);
   const paths = stepPaths(app, n);
   // "*" shows all files of the step in one view
   const all = args[1] === '*' && paths.length > 1;
@@ -641,30 +645,35 @@ export async function walkthrough(app, { refresh } = {}) {
   if (refresh && ON.view && ON.viewKey === viewKey && ON.notesFor) return ON.view.setNotes(ON.notesFor());
 
   const host = h('div', { className: 'diffhost' });
-  const list = h('div', { className: 'steps' }, steps.map((s, i) => h('div', { className: `step${i === n ? ' on' : ''}`, onclick: () => app.go('walkthrough', i) },
-    h('div', {}, h('b', {}, `${i + 1}. `), s.title), s.mechanical ? h('div', { className: 'muted', style: 'font-size:12px' }, 'mechanical, collapsed') : '')));
-  const chip = (target, label, title) => h('button', { className: `small${target === path ? ' primary' : ''}`, title, onclick: () => app.go('walkthrough', n, target) }, label);
   const split = new Map(paths.map((p) => [p, splitByStep(S.data.files.find((x) => x.path === p), n, S.results.units.units, steps)]));
   const partial = (p) => split.get(p).own.length < split.get(p).total;
-  const fileChip = (p) => chip(p, partial(p) ? `${p.split('/').pop()} (${split.get(p).own.length} of ${split.get(p).total} hunks)` : p.split('/').pop(), p);
-  const rest = (p) => h('div', { className: 'muted', style: 'font-size:12px' },
-    `${p.split('/').pop()}: this step shows ${split.get(p).own.length} of ${split.get(p).total} hunks.`,
-    split.get(p).otherSteps.length ? [' The other hunks are in ', split.get(p).otherSteps.map((i, j) => [j ? ', ' : '', h('a', { onclick: () => app.go('walkthrough', i, p), title: steps[i].title }, `step ${i + 1}`)]), '.'] : '',
-    ' ', h('a', { onclick: () => app.go('files', p) }, 'Whole diff'));
-  const explain = h('div', { className: 'explain' },
-    h('div', { className: 'row' }, h('b', { className: 'grow' }, `Step ${n + 1} of ${steps.length}: ${step.title}`),
-      h('button', { className: 'small', disabled: n === 0, onclick: () => app.go('walkthrough', n - 1) }, '← p'), h('button', { className: 'small', disabled: n === steps.length - 1, onclick: () => app.go('walkthrough', n + 1) }, 'n →')),
-    app.md(step.explanation),
-    h('div', { className: 'row' }, units.map((u) => h('span', {}, app.badge(u.unit_id, 'unknown'), ' ', u.title, ' ', app.badge(`why: ${u.why_source}`, u.why_source)))),
-    h('div', { className: 'row', style: 'margin-top:6px' },
-      paths.length > 1 ? chip('*', `All files (${paths.length})`, 'Show all files of this step one below the other') : '',
-      paths.map(fileChip)),
-    shown.filter(partial).map(rest));
-  layout(app, list, h('section', { id: 'center' }, explain, h('div', { className: 'diffwrap' }, host)));
+  // one file at a time, like the pages of a step; "*" shows all of them
+  const fi = paths.indexOf(path);
+  const nextFile = () => (fi >= 0 && fi < paths.length - 1 ? app.go('walkthrough', n, paths[fi + 1]) : n < steps.length - 1 && app.go('walkthrough', n + 1));
+  const prevFile = () => (fi > 0 ? app.go('walkthrough', n, paths[fi - 1]) : n > 0 && app.go('walkthrough', n - 1));
+  const pick = h('select', { title: 'The files of this step', onchange: () => app.go('walkthrough', n, pick.value) },
+    paths.length > 1 ? h('option', { value: '*', selected: all }, `All ${paths.length} files`) : '',
+    paths.map((p, i) => h('option', { value: p, selected: p === path }, `${i + 1}. ${p.split('/').pop()}${partial(p) ? ` · ${split.get(p).own.length} of ${split.get(p).total} hunks` : ''}`)));
+  const rest = (p) => h('span', { className: 'muted' },
+    `${split.get(p).own.length} of ${split.get(p).total} hunks of ${p.split('/').pop()} are in this step.`,
+    split.get(p).otherSteps.length ? [' Others: ', split.get(p).otherSteps.map((i, j) => [j ? ', ' : '', h('a', { onclick: () => app.go('walkthrough', i, p), title: steps[i].title }, `step ${i + 1}`)])] : '',
+    ' · ', h('a', { onclick: () => app.go('files', p) }, 'whole diff'));
+  const desc = h('div', { className: 'desc clamp', title: 'Click to show all', onclick: () => desc.classList.toggle('clamp') }, app.md(step.explanation));
+  const head = h('div', { className: 'stephead' },
+    h('div', { className: 'row' }, h('span', { className: 'muted' }, `Step ${n + 1} of ${steps.length}`), h('b', { className: 'grow ellipsis', title: step.title }, step.title),
+      h('button', { className: 'icon', title: 'Previous step (p)', disabled: n === 0, onclick: () => app.go('walkthrough', n - 1) }, '‹'),
+      h('button', { className: 'icon', title: 'Next step (n)', disabled: n === steps.length - 1, onclick: () => app.go('walkthrough', n + 1) }, '›')),
+    desc,
+    paths.length ? h('div', { className: 'stepper' }, pick,
+      h('button', { className: 'icon', title: 'Previous file ([)', onclick: prevFile }, '‹'), h('button', { className: 'icon', title: 'Next file (])', onclick: nextFile }, '›'),
+      !all && path && partial(path) ? rest(path) : all && shown.some(partial) ? h('span', { className: 'muted' }, 'Some files have more hunks in other steps.') : '') : '');
+  page(app, n, h('section', { id: 'center' }, head, h('div', { className: 'diffwrap' }, host)));
   Object.assign(ON, { viewKey, notesFor: null });
   ON.key = (e) => {
     if (e.key === 'n' && n < steps.length - 1) app.go('walkthrough', n + 1);
     if (e.key === 'p' && n > 0) app.go('walkthrough', n - 1);
+    if (e.key === ']') nextFile();
+    if (e.key === '[') prevFile();
   };
   if (step.mechanical && args[1] == null) return host.replaceChildren(h('div', { className: 'empty' }, 'Mechanical changes are collapsed. ', h('a', { onclick: () => app.go('walkthrough', n, paths.length > 1 ? '*' : paths[0]) }, 'Show them')));
   if (!shown.length) return host.replaceChildren(h('div', { className: 'empty' }, 'This step has no hunks.'));
@@ -687,9 +696,7 @@ export async function walkthrough(app, { refresh } = {}) {
   });
   ON.view = mountView(host, loaded.map(({ f, file }) => stepItem(app, n, f, file)), {
     style: S.style, notes: notesFor(), onSelect: app.onSelect,
-    renderNote: (x) => (x?.u
-      ? h('div', { className: 'pr-note step' }, h('div', { className: 'h' }, `${x.u.unit_id} · ${x.u.title} · why: ${x.u.why_source}`), h('div', {}, x.u.what), x.u.why ? h('div', {}, h('b', {}, 'Why: '), x.u.why) : '')
-      : renderNote(app, x)),
+    renderNote: (x) => (x?.u ? unitNote(app, x.u) : renderNote(app, x)),
   });
   ON.notesFor = notesFor;
   if (n + 1 < steps.length) for (const p of stepPaths(app, n + 1).slice(0, 2)) {
@@ -741,49 +748,56 @@ export async function bugs(app, { refresh } = {}) {
   const { S, h, badge, index, api, toast } = app;
   const ix = index();
   const codex = S.results.codex;
-  if (!codex) return layout(app, h('div', { className: 'empty' }, 'The Codex review did not run yet. ', h('a', { href: app.link('pipeline') }, 'Open the pipeline')));
+  if (!codex) return page(app, null, h('div', { className: 'empty grow' }, 'The Codex review did not run yet. ', h('a', { href: app.link('pipeline') }, 'Open the pipeline')));
   const [fid, stepArg] = S.args;
   // a question about a finding belongs to the Codex review of one head
   const ofCodex = (t) => t.kind === 'finding' && (t.anchor.head ?? S.data.heads?.codex) === S.data.heads?.codex;
   const older = S.data.threads.filter((t) => t.kind === 'finding' && !ofCodex(t));
   const card = (f) => {
     const v = ix.verdict.get(f.id);
-    const ask = h('input', { className: 'grow', placeholder: 'Ask Codex about this finding', onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Enter') askCodex(); } });
+    const ask = h('input', { className: 'grow', placeholder: 'Ask Codex about this bug', onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Enter') askCodex(); } });
+    const askRow = h('div', { className: 'row', style: 'margin-top:8px', hidden: true }, ask, h('button', { onclick: () => askCodex(), disabled: !f.session }, 'Ask'));
+    const threads = S.data.threads.filter((t) => ofCodex(t) && t.anchor.finding === f.id);
     const askCodex = async () => {
       if (!ask.value.trim()) return;
       try { await api('POST', `/api/reviews/${S.id}/threads`, { finding: f.id, question: ask.value.trim() }); ask.value = ''; await app.reload(); } catch (err) { toast(err.message); }
     };
-    const fix = h('pre', { hidden: true });
+    const fix = h('pre', { className: 'patch' });
     fix.innerHTML = f.fix.patch.split('\n').map((l) => `<span style="color:${l[0] === '+' && !l.startsWith('+++') ? 'var(--add)' : l[0] === '-' && !l.startsWith('---') ? 'var(--del)' : 'inherit'}">${l.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c])}</span>`).join('\n');
-    return h('div', { className: 'card', id: `bug-${f.id}`, style: f.id === fid ? 'border-color:var(--accent)' : '' },
-      h('div', { className: 'head' }, h('span', { className: 't' }, `${f.id} · ${f.title}`), badge(f.severity), badge(`confidence ${f.confidence}`, 'unknown'), badge(v?.verdict ?? 'not verified', v?.verdict ?? 'unknown')),
-      h('p', {}, f.summary),
-      h('div', {}, h('b', {}, 'Trigger'), h('pre', {}, f.trigger)),
-      v ? h('div', { className: 'muted' }, h('b', {}, 'Verification: '), v.reasons) : '',
-      f.dropped_steps ? h('div', { className: 'muted' }, `${f.dropped_steps} walkthrough steps pointed at missing files or lines and were dropped.`) : '',
-      h('div', {}, h('b', {}, 'Fix: '), f.fix.explanation, ' ', f.fix.patch.trim() ? badge(f.fix_applies ? 'patch applies' : 'patch does not apply', f.fix_applies ? 'done' : 'failed') : badge('no patch', 'unknown'), f.fix_error ? h('div', { className: 'muted mono' }, f.fix_error) : ''),
-      f.fix.test ? h('details', {}, h('summary', {}, 'Test for the fix'), h('pre', {}, f.fix.test)) : '',
-      fix,
-      h('div', { className: 'row', style: 'margin-top:8px' },
-        h('button', { className: 'primary', disabled: !f.walkthrough.length, onclick: () => app.go('bugs', f.id, 0) }, `Walk through (${f.walkthrough.length} steps)`),
-        f.fix.patch.trim() ? h('button', { onclick: () => (fix.hidden = !fix.hidden) }, 'Show fix') : '',
+    // the summary and the actions first; the proof is one click away
+    return h('div', { className: `card bug${f.id === fid ? ' on' : ''}`, id: `bug-${f.id}` },
+      h('div', { className: 'head' }, badge(f.severity), h('span', { className: 't' }, f.title), badge(v?.verdict ?? 'not verified', v?.verdict ?? 'unknown')),
+      h('p', {}, app.md(f.summary)),
+      h('div', { className: 'row' },
+        h('button', { className: 'primary', disabled: !f.walkthrough.length, onclick: () => app.go('bugs', f.id, 0) }, `Walk through · ${f.walkthrough.length} steps`),
         h('button', { onclick: async () => {
           const d = suggestionDraft(app, f);
           if (!d) return toast('No walkthrough location is inside the diff. GitHub takes line comments only on lines of the diff.');
           try { await api('POST', `/api/reviews/${S.id}/drafts`, d); toast(`Draft comment on ${d.path}:${d.start}.`); await app.reload(); } catch (err) { toast(err.message); }
-        } }, 'Make comment')),
-      S.data.threads.filter((t) => ofCodex(t) && t.anchor.finding === f.id).map((t) => app.threadNode(t)),
-      h('div', { className: 'row', style: 'margin-top:6px' }, ask, h('button', { className: 'small', onclick: askCodex, disabled: !f.session }, 'Ask Codex')));
+        } }, 'Make comment'),
+        h('button', { className: 'ghost', disabled: !f.session, title: f.session ? '' : 'The Codex session is not available', onclick: () => { askRow.hidden = false; ask.focus(); } }, 'Ask Codex'),
+        h('span', { className: 'grow' }),
+        f.fix.patch.trim() ? badge(f.fix_applies ? 'fix applies' : 'fix does not apply', f.fix_applies ? 'done' : 'failed') : ''),
+      h('details', { className: 'more' }, h('summary', {}, 'Trigger, verification and fix'),
+        h('div', { className: 'kv2' },
+          h('b', {}, 'Trigger'), h('pre', {}, f.trigger),
+          v ? [h('b', {}, 'Verification'), h('div', {}, app.md(v.reasons))] : '',
+          h('b', {}, 'Fix'), h('div', {}, app.md(f.fix.explanation), f.fix_error ? h('div', { className: 'muted mono' }, f.fix_error) : '', f.fix.patch.trim() ? fix : ''),
+          f.fix.test ? [h('b', {}, 'Test'), h('pre', {}, f.fix.test)] : '',
+          h('b', {}, 'Confidence'), h('div', {}, f.confidence, f.dropped_steps ? h('span', { className: 'muted' }, ` · ${f.dropped_steps} walkthrough steps pointed at missing lines and were dropped`) : ''))),
+      threads.map((t) => app.threadNode(t)),
+      askRow);
   };
   const live = codex.findings.filter((f) => ix.verdict.get(f.id)?.verdict !== 'refuted');
   const refuted = codex.findings.filter((f) => ix.verdict.get(f.id)?.verdict === 'refuted');
-  const listPane = h('div', { className: 'page', id: 'bug-list', style: fid && stepArg != null ? 'flex:0 0 520px;border-right:1px solid var(--line)' : '' }, h('div', { className: 'inner' },
+  const listPane = h('div', { className: 'page', id: 'bug-list' }, h('div', { className: 'inner narrow' },
+    h('h1', {}, 'Bugs', h('span', { className: 'muted' }, ` ${live.length}`)),
     live.length ? live.map(card) : h('p', { className: 'muted' }, 'No bugs found.'),
     refuted.length ? h('details', {}, h('summary', {}, `Refuted by the verification (${refuted.length})`), refuted.map(card)) : '',
     older.length ? h('details', {}, h('summary', {}, `Questions about the bugs of an older analysis (${older.length})`), older.map((t) => app.threadNode(t))) : ''));
   const f = codex.findings.find((x) => x.id === fid);
   if (!f || stepArg == null || !f.walkthrough.length) {
-    layout(app, listPane);
+    page(app, null, listPane);
     if (f) setTimeout(() => document.getElementById(`bug-${f.id}`)?.scrollIntoView({ block: 'start' }), 50);
     return;
   }
@@ -792,18 +806,18 @@ export async function bugs(app, { refresh } = {}) {
   const s = f.walkthrough[n];
   const viewKey = `bug|${f.id}|${n}|${S.data.review.head}`;
   // a refresh, for example a new answer, keeps the code view and its scroll position
-  if (refresh && ON.view && ON.viewKey === viewKey && ON.notesFor) {
-    app.$('bug-list')?.replaceWith(listPane);
-    ON.view.setNotes(ON.notesFor());
-    return;
-  }
+  if (refresh && ON.view && ON.viewKey === viewKey && ON.notesFor) return ON.view.setNotes(ON.notesFor());
   const host = h('div', { className: 'diffhost' });
-  const stepper = h('div', { className: 'explain' },
-    h('div', { className: 'row' }, h('b', { className: 'grow' }, `${f.id} · step ${n + 1} of ${f.walkthrough.length}`),
-      h('button', { className: 'small', disabled: n === 0, onclick: () => app.go('bugs', f.id, n - 1) }, '← p'), h('button', { className: 'small', disabled: n === f.walkthrough.length - 1, onclick: () => app.go('bugs', f.id, n + 1) }, 'n →'),
-      h('button', { className: 'small', onclick: () => app.go('bugs', f.id) }, 'Close')),
-    h('ol', { style: 'margin:6px 0;padding-left:20px' }, f.walkthrough.map((x, i) => h('li', { style: i === n ? 'font-weight:600' : 'cursor:pointer', onclick: () => app.go('bugs', f.id, i) }, h('span', { className: 'mono' }, `${x.file}:${x.lines.join('-')}`), ' — ', x.explanation))));
-  layout(app, listPane, h('section', { id: 'center' }, stepper, h('div', { className: 'diffwrap' }, host)));
+  const stepper = h('div', { className: 'stephead' },
+    h('div', { className: 'row' }, h('span', { className: 'muted' }, `Bug · step ${n + 1} of ${f.walkthrough.length}`), h('b', { className: 'grow ellipsis', title: f.title }, f.title),
+      h('button', { className: 'icon', title: 'Previous step (p)', disabled: n === 0, onclick: () => app.go('bugs', f.id, n - 1) }, '‹'),
+      h('button', { className: 'icon', title: 'Next step (n)', disabled: n === f.walkthrough.length - 1, onclick: () => app.go('bugs', f.id, n + 1) }, '›'),
+      h('button', { className: 'ghost', onclick: () => app.go('bugs', f.id) }, 'Close')),
+    h('div', { className: 'stepper' }, h('span', { className: 'mono', title: s.file }, `${s.file.split('/').pop()}:${s.lines.join('-')}`),
+      h('span', { className: 'dots' }, f.walkthrough.map((x, i) => h('a', { className: `dot2${i === n ? ' on' : ''}`, title: `${x.file}:${x.lines.join('-')}\n${x.explanation}`, onclick: () => app.go('bugs', f.id, i) }, i + 1))),
+      s.commit ? h('span', { className: 'muted' }, `line from ${app.short(s.commit)}`) : ''),
+    h('div', { className: 'desc' }, app.md(s.explanation)));
+  page(app, null, h('section', { id: 'center' }, stepper, h('div', { className: 'diffwrap' }, host)));
   Object.assign(ON, { viewKey, notesFor: null });
   ON.key = (e) => {
     if (e.key === 'n' && n < f.walkthrough.length - 1) app.go('bugs', f.id, n + 1);
@@ -812,14 +826,12 @@ export async function bugs(app, { refresh } = {}) {
   try {
     const { content } = await api('GET', `/api/reviews/${S.id}/source?path=${encodeURIComponent(s.file)}`);
     const [a, b] = [s.lines[0], s.lines[1] ?? s.lines[0]];
-    // the note of the step, and the questions, drafts and GitHub threads on this file
-    const notesFor = () => [{ key: 'step', side: 'additions', line: b, s }, ...fileNotes(app, s.file, { old: '', new: content })];
+    // the questions, drafts and GitHub threads on this file
+    const notesFor = () => fileNotes(app, s.file, { old: '', new: content });
     ON.view = mountView(host, { kind: 'file', name: s.file, contents: content }, {
       css: rangeCss([{ side: 'additions', start: a, end: b, css: 'background: light-dark(#ffe3e3, #3a1517) !important' }], 'file'),
       notes: notesFor(),
-      renderNote: (x) => (x?.s
-        ? h('div', { className: 'pr-note bug' }, h('div', { className: 'h' }, `Step ${n + 1}${x.s.commit ? ` · line from ${app.short(x.s.commit)}` : ''}`), x.s.explanation)
-        : renderNote(app, x)),
+      renderNote: (x) => renderNote(app, x),
       onSelect: app.onSelect,
     });
     ON.notesFor = notesFor;
@@ -856,39 +868,38 @@ export function history(app) {
         rangeOut.replaceChildren(h('div', { className: 'muted' }, 'Running range-diff…'));
         try { const { text } = await api('GET', `/api/reviews/${S.id}/rangediff?before=${e.p.before}&after=${e.p.after}`); rangeOut.replaceChildren(h('h3', {}, `range-diff ${short(e.p.before)} → ${short(e.p.after)}`), h('pre', { className: 'card' }, text || '(no difference)')); rangeOut.scrollIntoView(); } catch (err) { rangeOut.replaceChildren(h('div', { className: 'error' }, err.message)); }
       } }, 'range-diff') : '']));
-  layout(app, h('div', { className: 'page' }, h('div', { className: 'inner' },
-    h('h3', {}, 'How the PR was built'),
-    story ? h('div', {}, story.map((x) => h('div', { className: 'card', style: x.unverified ? 'opacity:.6' : '' }, h('div', { className: 'head' }, badge(x.kind.replace('_', ' '), 'unknown'), h('span', { className: 't' }, x.text)),
-      h('div', { className: 'row muted', style: 'font-size:12px' }, x.refs.length ? ['sources: ', x.refs.map(refNode)] : 'no source passed the check'))))
+  page(app, null, h('div', { className: 'page' }, h('div', { className: 'inner narrow' },
+    h('h1', {}, 'How the PR was built'),
+    story ? h('ol', { className: 'timeline' }, story.map((x) => h('li', { className: x.unverified ? 'unverified' : '' },
+      h('div', {}, badge(x.kind.replace('_', ' '), 'unknown'), ' ', app.md(x.text)),
+      h('div', { className: 'muted small' }, x.refs.length ? x.refs.map((r, i) => [i ? ' · ' : '', refNode(r)]) : 'no source passed the check'))))
       : h('p', { className: 'muted' }, 'The history stage did not run yet.'),
-    h('h3', {}, 'Timeline'),
-    h('table', {}, events.map(row)),
-    rangeOut,
-    (extra?.churn ?? []).length ? [h('h3', {}, 'Code that the author added and then deleted'),
+    card(app, 'timeline', 'Commits, reviews and force pushes', badge(events.length), [h('table', {}, events.map(row)), rangeOut], false),
+    (extra?.churn ?? []).length ? card(app, 'churn', 'Code that the author added and then deleted', badge(extra.churn.length),
       h('table', {}, extra.churn.map((c) => h('tr', {}, h('td', { className: 'mono' }, c.path), h('td', {}, 'added in ', h('span', { className: 'mono' }, short(c.added_in)), ', deleted in ', h('span', { className: 'mono' }, short(c.deleted_in)), ` · ${c.count} lines`,
-        h('pre', { className: 'muted' }, c.lines.join('\n')), h('div', { className: 'muted' }, commits.find((x) => x.sha === c.deleted_in)?.subject ?? '')))))] : '')));
+        h('pre', { className: 'muted' }, c.lines.join('\n')), h('div', { className: 'muted' }, commits.find((x) => x.sha === c.deleted_in)?.subject ?? ''))))), false) : '')));
 }
 
 // ---------- since my last review ----------
 
 export async function rounds(app) {
   const { S, h, badge, api } = app;
-  const page = h('div', { className: 'empty' }, 'Comparing…');
-  layout(app, page);
+  const box = h('div', { className: 'empty grow' }, 'Comparing…');
+  page(app, null, box);
   let res;
-  try { res = await api('GET', `/api/reviews/${S.id}/rounds${S.args[1] ? `?since=${S.args[1]}` : ''}`); } catch (err) { return page.replaceChildren(h('span', { className: 'error' }, err.message)); }
-  if (res.none) return page.replaceChildren(res.reason);
-  if (!res.files.length) return page.replaceChildren(`No PR changes since ${app.short(res.oldHead)}.`);
+  try { res = await api('GET', `/api/reviews/${S.id}/rounds${S.args[1] ? `?since=${S.args[1]}` : ''}`); } catch (err) { return box.replaceChildren(h('span', { className: 'error' }, err.message)); }
+  if (res.none) return box.replaceChildren(res.reason);
+  if (!res.files.length) return box.replaceChildren(`No PR changes since ${app.short(res.oldHead)}.`);
   const path = res.files.some((f) => f.path === S.args[0]) ? S.args[0] : res.files[0].path;
   const f = res.files.find((x) => x.path === path);
   const host = h('div', { className: 'diffhost' });
   const since = h('select', { title: 'Compare with', onchange: () => app.go('rounds', path, since.value) },
     (res.choices.some((c) => c.head === res.oldHead) ? res.choices : [{ head: res.oldHead, label: 'the link' }, ...res.choices]).map((c) => h('option', { value: c.head, selected: c.head === res.oldHead }, `${c.label} · ${app.short(c.head)}`)));
-  const tree = h('nav', { id: 'tree' }, h('div', { className: 'dir' }, 'since ', since), h('div', { className: 'dir' }, 'the merges of the base branch are not shown'),
+  const tree = h('nav', { className: 'subnav' }, h('div', { className: 'dir' }, 'since ', since), h('div', { className: 'dir' }, 'the merges of the base branch are not shown'),
     res.files.map((x) => h('a', { className: `file${x.path === path ? ' on' : ''}`, href: app.link('rounds', x.path, S.args[1]), title: x.conflict ? 'The base branch changed this file in a conflicting way: the view shows the raw change' : x.path },
       h('span', { className: `st ${x.status}` }, x.status), h('span', { className: 'name mono' }, x.path), x.conflict ? badge('raw', 'inferred') : '')),
     res.answered.length ? [h('div', { className: 'dir' }, 'review threads near the new changes'), res.answered.map((u, i) => h('a', { className: 'file', href: u, target: '_blank', rel: 'noopener' }, `thread ${i + 1}`))] : '');
-  layout(app, tree, gutter(app, 'tree'), h('section', { id: 'center' }, h('div', { className: 'filebar' }, h('b', { className: 'mono' }, path), f.conflict ? badge('conflict with the base: raw change from the old head', 'inferred') : ''), h('div', { className: 'diffwrap' }, host)));
+  page(app, null, tree, h('section', { id: 'center' }, h('div', { className: 'filebar' }, h('b', { className: 'mono' }, path), f.conflict ? badge('conflict with the base: raw change from the old head', 'inferred') : ''), h('div', { className: 'diffwrap' }, host)));
   ON.view = mountView(host, { kind: 'diff', name: path, old: f.old, new: f.new }, { style: S.style, onSelect: app.onSelect });
 }
 
@@ -938,17 +949,20 @@ function graph(app, s) {
 export function blast(app) {
   const { S, h, badge } = app;
   const b = S.results.blast, related = S.results.codex?.related_code ?? [];
-  if (!b && !related.length) return layout(app, h('div', { className: 'empty' }, 'The blast stage did not run yet.'));
+  if (!b && !related.length) return page(app, null, h('div', { className: 'empty grow' }, 'The blast stage did not run yet.'));
   const symbols = b?.symbols ?? [];
   const cur = symbols.find((s) => s.name === S.args[0]) ?? symbols.find((s) => s.users.length) ?? symbols[0];
-  const userRow = (u) => h('tr', {}, h('td', { className: 'mono' }, h('a', { onclick: () => app.openSource(u.file, u.line) }, `${u.file}:${u.line}`)), h('td', { className: 'mono muted' }, u.function ?? ''),
-    h('td', { className: 'mono' }, u.text), h('td', {}, u.test ? badge('test', 'done') : '', u.changed ? badge('changed in the PR', 'unknown') : badge('not changed', 'inferred')));
-  layout(app, h('div', { className: 'steps' }, symbols.map((s) => h('div', { className: `step${s === cur ? ' on' : ''}`, onclick: () => app.go('blast', s.name) }, h('span', { className: 'mono' }, s.name), h('span', { className: 'muted' }, ` ${s.too_common ? 'too common' : `${s.users.length} users`}`)))),
+  // one line per user: where, in which function, and the line of code on hover
+  const userRow = (u) => h('div', { className: 'userrow', title: `${u.file}:${u.line}\n${u.text}` },
+    h('a', { className: 'mono', onclick: () => app.openSource(u.file, u.line) }, `${u.file.split('/').pop()}:${u.line}`),
+    h('span', { className: 'mono muted ellipsis grow' }, u.function ?? u.text),
+    u.test ? badge('test', 'done') : '', u.changed ? badge('changed in the PR', 'unknown') : '');
+  page(app, null, h('nav', { className: 'subnav' }, h('div', { className: 'dir' }, 'changed functions'), symbols.map((s) => h('a', { className: `file${s === cur ? ' on' : ''}`, onclick: () => app.go('blast', s.name) }, h('span', { className: 'name mono' }, s.name), h('span', { className: 'muted' }, s.too_common ? 'common' : s.users.length)))),
     h('div', { className: 'page' }, h('div', { className: 'inner' },
       cur ? [h('h2', { className: 'mono' }, cur.name), h('div', { className: 'muted' }, cur.defined_in.map((d) => `${d.file}:${d.line} (${d.how})`).join(' · ')),
         cur.too_common ? h('p', { className: 'muted' }, `The name is too common for a text search: ${cur.total} matches.`) : [graph(app, cur),
-          h('h3', {}, 'Direct users'), cur.users.length ? h('table', {}, cur.users.map(userRow)) : h('p', { className: 'muted' }, 'No users found.'),
-          cur.second.map((x) => [h('h3', {}, `Users of ${x.function}`), h('table', {}, x.users.map(userRow))])]] : h('p', { className: 'muted' }, 'No changed symbols found.'),
+          h('h3', {}, 'Direct users'), cur.users.length ? h('div', {}, cur.users.map(userRow)) : h('p', { className: 'muted' }, 'No users found.'),
+          cur.second.map((x) => [h('h3', {}, `Users of ${x.function}`), h('div', {}, x.users.map(userRow))])]] : h('p', { className: 'muted' }, 'No changed symbols found.'),
       h('h3', {}, 'Tests that reach the changed code (text search)'), (b?.tests ?? []).length ? h('ul', {}, b.tests.map((x) => h('li', { className: 'mono' }, h('a', { onclick: () => app.openSource(x.file, x.line) }, `${x.file}:${x.line}`), ` (${x.symbol})`))) : h('p', { className: 'muted' }, 'No test found by the text search.'),
       h('h3', {}, 'Related code found by Codex'), related.length ? h('table', {}, related.map((x) => h('tr', {}, h('td', { className: 'mono' }, h('a', { onclick: () => app.openSource(x.file, x.lines[0], 'head', x.lines) }, `${x.file}:${x.lines.join('-')}`)), h('td', {}, badge(x.relation, 'unknown')), h('td', {}, x.symbol ? h('span', { className: 'mono' }, `${x.symbol}: `) : '', x.why_relevant))))
         : h('p', { className: 'muted' }, 'None.'))));
@@ -966,7 +980,7 @@ export async function pipeline(app) {
   const act = (path, body) => async () => { try { await api('POST', path, body); toast('Started.'); } catch (err) { toast(err.message); } };
   const total = (run?.stages ?? []).reduce((n, s) => n + (s.cost_usd ?? 0), 0);
   const detail = h('div');
-  layout(app, h('div', { className: 'page' }, h('div', { className: 'inner' },
+  page(app, null, h('div', { className: 'page' }, h('div', { className: 'inner' },
     h('div', { className: 'row' }, h('b', {}, 'Pipeline'), pick,
       h('button', { className: 'primary', onclick: () => act(`/api/reviews/${S.id}/run`, { pipeline: pick.value })() }, 'Run'),
       h('button', { onclick: () => act(`/api/reviews/${S.id}/run`, { pipeline: pick.value, force: true })(), title: 'Run each stage again, with no cache' }, 'Run with no cache'),
@@ -978,7 +992,7 @@ export async function pipeline(app) {
         h('td', { className: 'muted' }, S.config?.stages.find((x) => x.name === s.stage)?.n ?? ''), h('td', {}, s.stage), h('td', {}, badge(s.status), s.error ? h('div', { className: 'error', style: 'font-size:12px;max-width:380px' }, s.error.slice(0, 300)) : ''),
         h('td', { className: 'muted' }, s.backend === 'none' ? '—' : `${s.backend ?? ''} ${s.model ?? ''}`), h('td', { className: 'muted' }, fmtTime(s.started_at, s.finished_at)),
         h('td', { className: 'muted' }, s.calls || ''), h('td', { className: 'muted mono' }, s.tokens_in ? `${s.tokens_in} / ${s.tokens_out}` : ''), h('td', { className: 'muted' }, s.cost_usd != null ? `$${s.cost_usd.toFixed(3)}` : ''),
-        h('td', {}, h('button', { className: 'small', onclick: (e) => { e.stopPropagation(); act(`/api/reviews/${S.id}/stages/${s.stage}`, { pipeline: pick.value })(); } }, 'Run again')))))
+        h('td', {}, h('button', { className: 'icon', title: 'Run this stage again', onclick: (e) => { e.stopPropagation(); act(`/api/reviews/${S.id}/stages/${s.stage}`, { pipeline: pick.value })(); } }, '↻')))))
       : h('p', { className: 'muted' }, 'No run yet.'),
     detail)));
   if (!sel) return;

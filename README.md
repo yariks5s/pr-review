@@ -2,6 +2,23 @@
 
 A local web app for the review of GitHub pull requests with AI help. One command analyzes the PR before the review starts. When you open the PR page, the results are ready.
 
+## Quick start on a new machine
+
+```bash
+git clone https://github.com/yariks5s/pr-review.git && cd pr-review
+npm test                 # about 65 tests with stub agents; no AI cost
+gh auth login            # if gh is not logged in
+claude setup-token       # a Claude login that works with no terminal, see "Claude login"
+```
+
+Tell the app where your local clone of the repository is. This makes the first fetch fast. Write `~/.prreview/config.json`:
+
+```json
+{ "references": { "ClickHouse/ClickHouse": "/path/to/your/ClickHouse" } }
+```
+
+Then run `./prreview.mjs serve`, open `http://127.0.0.1:8791` and paste a PR URL. A full analysis of a large PR takes 10-15 minutes. If only Codex works on your machine, add `"backend": "codex"` to the config.
+
 ## Requirements
 
 - Node.js 24 or later. There are no npm dependencies.
@@ -127,3 +144,7 @@ npm test
 ```
 
 The tests make synthetic repositories with a known history. Stub executables replace `claude`, `codex` and `gh`, so the tests have no AI cost. They check the line provenance through merges of the base branch, the cache, the Codex failure modes (quota, timeout, bad output), the quote checks, the review rounds, the blast radius and the export.
+
+## License
+
+Apache License 2.0, see `LICENSE`. The vendored code in `vendor/` has its own licenses (Apache-2.0, MIT, ISC, BSD), see `vendor/THIRD_PARTY_LICENSES.txt`.

@@ -53,3 +53,7 @@ These files move the work to a pool of web workers. All three files have no netw
 | `pierre-diffs-worker-1.2.12.mjs.gz` | `/vendor/pierre-diffs-worker.mjs` | `https://esm.sh/@pierre/diffs@1.2.12/es2022/worker.bundle.mjs` (the pool manager) | `7caa8c89dae6a22e3f10c98632e6807a70f9f66530facb3b0ac1eb08285949b4` |
 | `pierre-worker-portable-1.2.12.js.gz` | `/vendor/pierre-worker.js` | `https://unpkg.com/@pierre/diffs@1.2.12/dist/worker/worker-portable.js` (the worker) | `392f1a2e39fdb1dd4a34f8a8a40b1d7ec8758a307596bbadcc7064fa3523c47e` |
 | `pierre-worker-wasm-B9ZqxnKj.js.gz` | `/vendor/wasm-B9ZqxnKj.js` | `https://unpkg.com/@pierre/diffs@1.2.12/dist/worker/wasm-B9ZqxnKj.js` (the regex engine that the worker imports) | `68c50b410caa9c8a8e0618363b1ec38e38966ed6df044fe7d0bb9086d7c0f0a4` |
+
+## Licenses
+
+`THIRD_PARTY_LICENSES.txt` has the license texts of all the code in these bundles: `@pierre/diffs` (Apache-2.0) and its dependencies, unenv (the node polyfills), vscode-oniguruma and Oniguruma (the WASM regex engine). To make it again, install `@pierre/diffs@1.2.12` with `npm install --omit=peer --ignore-scripts` in an empty directory and copy the license file of each package in `node_modules`.

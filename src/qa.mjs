@@ -71,8 +71,11 @@ export class Questions {
     if (selection.finding && !finding?.session) throw Object.assign(new Error('the finding has no Codex session'), { status: 400 });
     const backend = finding ? 'codex' : config.qa.backend;
     const kind = finding ? 'finding' : selection.file ? 'file' : selection.scope === 'pr' ? 'pr' : 'code';
+    // the Codex session found all bugs, so each question names its bug
+    const at = finding?.walkthrough[0] && `${finding.walkthrough[0].file}:${finding.walkthrough[0].lines.join('-')}`;
+    const anchor = finding ? { ...selection, title: finding.title, severity: finding.severity, at } : selection;
     const id = Number(this.db.prepare('INSERT INTO thread (review_id, kind, anchor, backend, session_id, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
-      reviewId, kind, JSON.stringify(selection), backend, finding?.session ?? null, now()).lastInsertRowid);
+      reviewId, kind, JSON.stringify(anchor), backend, finding?.session ?? null, now()).lastInsertRowid);
     const key = kind === 'code' && quickKey(question);
     if (!key) {
       this.ask(id, question);
@@ -109,7 +112,9 @@ export class Questions {
     const bundle = this.pipelines.writeBundle(t.review_id);
     const finding = t.kind === 'finding';
     let prompt;
-    if (finding || t.session_id) prompt = render('followup', { question });
+    const a = t.anchor;
+    const about = finding && a.title ? `This question is about one of the bugs that you found: "${a.title}" (${a.severity}${a.at ? `, at ${a.at}` : ''}). Answer about this bug only.\n\n` : '';
+    if (finding || t.session_id) prompt = render('followup', { about, question });
     else {
       // a new AI session gets the context pack and what the thread already says
       const earlier = t.messages.filter((m) => m.status === 'done').map((m) => `${m.role === 'user' ? 'Q' : `A (${m.source === 'analysis' ? 'from the analysis' : 'AI'})`}: ${m.text}`);

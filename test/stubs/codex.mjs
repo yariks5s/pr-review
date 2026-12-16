@@ -8,7 +8,7 @@ const arg = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null
 const prompt = readFileSync(0, 'utf8');
 const mode = process.env.STUB_CODEX_MODE ?? 'ok';
 const resume = args[1] === 'resume';
-if (process.env.STUB_LOG) appendFileSync(process.env.STUB_LOG, JSON.stringify({ bin: 'codex', mode, resume, sandbox: arg('-s') }) + '\n');
+if (process.env.STUB_LOG) appendFileSync(process.env.STUB_LOG, JSON.stringify({ bin: 'codex', mode, resume, sandbox: arg('-s'), prompt: resume ? prompt : undefined }) + '\n');
 const emit = (m) => process.stdout.write(JSON.stringify(m) + '\n');
 
 if (mode === 'quota') {

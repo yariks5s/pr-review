@@ -200,7 +200,16 @@ tr.click:hover, tr.on { background: var(--panel); }
 .desc { cursor: pointer; max-width: 1000px; }
 .desc p { margin: 2px 0; }
 .stepper { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12.5px; }
-.stepper select { max-width: 380px; }
+.fchips { display: flex; flex-wrap: wrap; gap: 4px; }
+.fchips button.icon { width: 24px; height: 24px; font-size: 14px; }
+.fchips button.icon + button.icon { margin-right: 6px; }
+.fchip { display: inline-flex; align-items: center; height: 24px; padding: 0 9px; border: 1px solid var(--line); border-radius: 12px; color: var(--fg); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; text-decoration: none; }
+.fchip:hover { background: var(--panel); }
+.fchip.on { background: var(--fg); border-color: var(--fg); color: var(--bg); }
+.fchip.on .muted { color: inherit; opacity: .7; }
+/* a view with several files: each file is a card on a grey background */
+.diffhost.multi { background: var(--panel); }
+.diffhost.multi diffs-container { display: block; margin-inline: 10px; border-radius: 8px; overflow: clip; background: var(--bg); box-shadow: 0 0 0 1px var(--line), 0 1px 4px light-dark(rgba(0,0,0,.07), rgba(0,0,0,.5)); }
 .dots { display: inline-flex; gap: 3px; flex-wrap: wrap; }
 .dot2 { min-width: 22px; height: 22px; padding: 0 5px; border-radius: 11px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; background: var(--panel2); color: var(--muted); }
 .dot2:hover { text-decoration: none; color: var(--fg); }
@@ -271,6 +280,13 @@ svg .edge { stroke: var(--muted); stroke-opacity: .5; fill: none; }
 .pr-note .qref { border-left: 3px solid #2da44e; padding: 0 6px; } .pr-note .qref.bad { border-left-color: #cf222e; text-decoration: line-through; }
 .pr-note a { color: light-dark(#0969da, #4c9aff); cursor: pointer; }
 .pr-note .badge { font-weight: 500; }
+.pr-note .h.fold { cursor: pointer; user-select: none; }
+.ghc { margin: 4px 0; }
+.ghbody { max-height: 320px; overflow: auto; overflow-wrap: anywhere; }
+.ghbody img { max-width: 100%; vertical-align: middle; }
+.ghbody pre { padding: 6px 8px; border-radius: 6px; background: light-dark(rgba(0,0,0,.04), rgba(255,255,255,.05)); overflow: auto; }
+.ghbody summary { cursor: pointer; }
+.ghbody table { border-collapse: collapse; } .ghbody td, .ghbody th { border: 1px solid var(--line); padding: 2px 6px; }
 
 /* quick open and dialogs */
 #palette { position: fixed; inset: 0; z-index: 35; background: rgba(0,0,0,.25); display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; }

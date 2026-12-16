@@ -75,6 +75,9 @@ export function mountView(host, itemOrItems, opts) {
   const first = items[0].name;
   const kind = items[0].kind;
   const style = opts.style ?? 'split';
+  // several files show as cards with a tinted header, so the end of one file and the start of the next are clear
+  const multi = items.length > 1;
+  host.classList.toggle('multi', multi);
   let notes = opts.notes ?? [];
   let version = 0;
   // the shadow roots of the rendered files, for the find highlights; `rendered` runs after each render
@@ -90,7 +93,7 @@ export function mountView(host, itemOrItems, opts) {
     theme: THEME,
     stickyHeaders: true,
     diffStyle: style,
-    layout: { paddingTop: 6, paddingBottom: 200, gap: 10 },
+    layout: { paddingTop: multi ? 12 : 6, paddingBottom: 200, gap: multi ? 22 : 10 },
     lineHoverHighlight: 'both',
     enableLineSelection: true,
     expandUnchanged: !!opts.expand,
@@ -98,6 +101,7 @@ export function mountView(host, itemOrItems, opts) {
     unsafeCSS: `[data-diff-type="split"][data-overflow="scroll"] { grid-template-columns: minmax(0, var(--pr-split, 50%)) minmax(0, 1fr) !important; }
 ::highlight(pr-find) { background-color: rgba(255, 190, 0, .4); }
 ::highlight(pr-find-current) { background-color: rgba(255, 120, 0, .85); color: #000; }
+${multi ? '[data-diffs-header] { background-color: var(--diffs-bg-separator) !important; box-shadow: inset 0 -1px 0 var(--diffs-bg-context-gutter); font-weight: 600; }' : ''}
 ${opts.css ?? ''}`,
     // the renderer can reuse a container for another file, so the file attribute is set on each render
     onPostRender: (container, _, phase, entry) => {

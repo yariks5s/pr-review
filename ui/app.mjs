@@ -135,6 +135,31 @@ export function md(text, checks = []) {
 }
 
 // opens code in the Files tab; a short path from an AI answer is resolved first
+// a GitHub comment as GitHub rendered it, with only plain tags and http(s) links kept
+const DROP = new Set(['script', 'style', 'iframe', 'frame', 'object', 'embed', 'form', 'input', 'button', 'textarea', 'select', 'svg', 'math', 'template', 'link', 'meta', 'base', 'noscript', 'source']);
+const KEEP = new Set('a b blockquote br code dd del details div dl dt em h1 h2 h3 h4 h5 h6 hr i img kbd li ol p picture pre s span strong sub summary sup table tbody td th thead tr ul'.split(' '));
+const ATTRS = { a: ['href', 'title'], img: ['src', 'alt', 'width', 'height', 'align', 'title'], details: ['open'], td: ['colspan', 'rowspan', 'align'], th: ['colspan', 'rowspan', 'align'] };
+const httpUrl = (v) => { try { const u = new URL(v, 'https://github.com/'); return /^https?:$/.test(u.protocol) ? u.href : null; } catch { return null; } };
+export function ghBody(c) {
+  // a comment collected before the HTML was collected: drop the HTML comments and tags of the markdown
+  if (c.html == null) return md(c.body.replace(/<!--[\s\S]*?-->/g, '').replace(/<\/?(?:details|summary|picture|source|img|dl|dd|dt|br|div|span|p|sub|sup|b|i|a)\b[^>]*>/gi, ''));
+  const t = document.createElement('template');
+  t.innerHTML = c.html;
+  for (const el of t.content.querySelectorAll('*')) {
+    const tag = el.localName;
+    if (DROP.has(tag)) { el.remove(); continue; }
+    if (!KEEP.has(tag)) { el.replaceWith(...el.childNodes); continue; }
+    for (const { name } of [...el.attributes]) if (!ATTRS[tag]?.includes(name)) el.removeAttribute(name);
+    for (const name of ['href', 'src']) {
+      if (!el.hasAttribute(name)) continue;
+      const url = httpUrl(el.getAttribute(name));
+      if (url) el.setAttribute(name, url); else el.removeAttribute(name);
+    }
+    if (tag === 'a') Object.assign(el, { target: '_blank', rel: 'noopener noreferrer' });
+  }
+  return h('div', { className: 'md ghbody' }, t.content);
+}
+
 export async function openSource(path, line = 1, rev = 'head', range = null) {
   const [start, end] = range ?? [line, line];
   const target = `L${start}${end > start ? `-${end}` : ''}`;
@@ -187,6 +212,12 @@ export function threadNode(t, { compact = false } = {}) {
 
 // the popover over a selection of lines: questions and a draft comment
 const quick = () => S.config?.quick ?? [];
+// a cancel, an Escape, a sent question or a saved draft ends the selection, and its lines lose the mark
+function dropSelection() {
+  $('popover').hidden = true;
+  S.selection = [];
+  views.clearSelection();
+}
 export function showPopover() {
   const p = $('popover');
   if (!S.selection.length) return void (p.hidden = true);
@@ -194,12 +225,12 @@ export function showPopover() {
     if (!question.trim()) return;
     try {
       const thread = await api('POST', `/api/reviews/${S.id}/threads`, { ranges: S.selection, question });
-      p.hidden = true;
+      dropSelection();
       toast(thread.messages.some((m) => m.source === 'analysis') ? 'Answered from the analysis, next to the code.' : 'The answer appears next to the code.');
       await reload();
     } catch (err) { toast(err.message); }
   };
-  const text = h('textarea', { placeholder: 'Ask a question, or write a review comment', onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Escape') p.hidden = true; if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) ask(text.value); } });
+  const text = h('textarea', { placeholder: 'Ask a question, or write a review comment', onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Escape') dropSelection(); if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) ask(text.value); } });
   const last = S.selection.at(-1);
   p.replaceChildren(
     h('div', { className: 'ranges' }, S.selection.map((r) => `${r.path}:${r.start}${r.end > r.start ? `-${r.end}` : ''}${r.side === 'deletions' ? ' (old)' : ''}`).join(', '),
@@ -207,10 +238,10 @@ export function showPopover() {
     h('div', { className: 'quick', title: 'These answers come from the analysis at once. Then "Ask the AI for more" gives a deeper answer.' }, quick().map((q) => h('button', { className: 'small', onclick: () => ask(q) }, `⚡ ${q}`))),
     text,
     h('div', { className: 'row', style: 'margin-top:6px;justify-content:flex-end' },
-      h('button', { onclick: () => { S.selection = []; p.hidden = true; } }, 'Cancel'),
+      h('button', { onclick: dropSelection }, 'Cancel'),
       h('button', { title: `A draft comment on ${last.path}:${last.start}-${last.end}`, onclick: async () => {
         if (!text.value.trim()) return toast('Write the comment first.');
-        try { await api('POST', `/api/reviews/${S.id}/drafts`, { ...last, text: text.value }); p.hidden = true; toast('Draft saved.'); await reload(); } catch (err) { toast(err.message); }
+        try { await api('POST', `/api/reviews/${S.id}/drafts`, { ...last, text: text.value }); dropSelection(); toast('Draft saved.'); await reload(); } catch (err) { toast(err.message); }
       } }, 'Draft comment'),
       h('button', { className: 'primary', onclick: () => ask(text.value) }, 'Ask')));
   p.style.left = `${Math.min(S.mouse.x + 10, innerWidth - 400)}px`;
@@ -514,7 +545,7 @@ export function quickOpen() {
   input.focus();
 }
 
-export const app = { S, h, $, api, badge, short, toast, md, go, link, fileData, index, openSource, threadNode, onSelect, showPopover, reload, quickOpen, askDialog, shareDialog, lastFile, setLastFile, scrolls };
+export const app = { S, h, $, api, badge, short, toast, md, ghBody, go, link, fileData, index, openSource, threadNode, onSelect, showPopover, reload, quickOpen, askDialog, shareDialog, lastFile, setLastFile, scrolls };
 
 // live updates
 let pending = null;
@@ -595,7 +626,7 @@ addEventListener('keydown', (e) => {
   if (e.key === 'F12' && S.id && S.word) { e.preventDefault(); return codeActions.symbol(S.word, mod ? 'implementations' : e.shiftKey ? 'references' : 'definitions'); }
   if (e.target.closest?.('input, textarea, select')) return;
   if (e.key === 'Escape' && !$('ctx').hidden) { $('ctx').hidden = true; return; }
-  if (e.key === 'Escape' && !$('popover').hidden) { $('popover').hidden = true; return; }
+  if (e.key === 'Escape' && !$('popover').hidden) { if (S.selection.length) dropSelection(); else $('popover').hidden = true; return; }
   if (e.key === 'Escape' && findUI.FIND.open) { findUI.closeFind(); return; }
   if (e.key === 'Escape') $('menu').hidden = true;
   if (e.key === 't' && !e.ctrlKey && !e.metaKey && !e.altKey && S.id) { e.preventDefault(); return quickOpen(); }

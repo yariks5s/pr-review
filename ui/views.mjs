@@ -4,6 +4,7 @@ import { patchOf, splitByStep } from './steps.mjs';
 import { FIND, SEARCH, openFind, searchPanel } from './find.mjs';
 
 const ON = { view: null, key: null }; // the current diff view and the key handler of the tab
+export const clearSelection = () => ON.view?.clearSelection();
 
 const fileOfHunk = (id) => id.slice(0, id.lastIndexOf('#'));
 const lineRange = (hk, side) => (side === 'deletions' ? [hk.oldStart, hk.oldStart + Math.max(hk.oldLines, 1) - 1] : [hk.newStart, hk.newStart + Math.max(hk.newLines, 1) - 1]);
@@ -328,13 +329,27 @@ function fileNotes(app, path, file) {
   return notes.filter((n) => (n.side === 'deletions' ? file.old : file.new).split('\n').length >= n.line);
 }
 
+// the GitHub threads that the reviewer folded or unfolded, by thread id
+const FOLDED = new Map();
+const ghComment = (app, c) => app.h('div', { className: 'ghc' },
+  app.h('div', {}, app.h('b', {}, c.author ?? 'someone'), ' ', app.h('a', { href: c.url, target: '_blank', rel: 'noopener', className: 'muted' }, c.at?.slice(0, 10) ?? 'open')),
+  app.ghBody(c));
+
 function renderNote(app, n) {
   const { h, md, api, threadNode, toast } = app;
   if (!n) return h('div');
   if (n.kind === 'thread') return h('div', { className: 'pr-note' }, h('div', { className: 'h' }, `Question · ${n.t.messages.some((m) => m.source === 'agent') ? n.t.backend : 'answered from the analysis'}`), threadNode(n.t, { compact: true }));
   if (n.kind === 'github') {
-    return h('div', { className: 'pr-note' }, h('div', { className: 'h' }, 'GitHub thread', n.t.resolved ? ' · resolved' : ''),
-      n.t.comments.map((c) => h('div', { style: 'margin:3px 0' }, h('b', {}, c.author ?? 'someone'), ': ', md(c.body.slice(0, 1200)), h('a', { href: c.url, target: '_blank', rel: 'noopener', style: 'font-size:12px' }, 'open'))));
+    // a click on the head folds the thread; a resolved thread starts folded
+    const folded = FOLDED.get(n.t.id) ?? n.t.resolved;
+    const arrow = h('span', { className: 'muted' }, folded ? '▸' : '▾');
+    const body = h('div', { hidden: folded }, n.t.comments.map((c) => ghComment(app, c)));
+    const toggle = () => { body.hidden = !body.hidden; arrow.textContent = body.hidden ? '▸' : '▾'; FOLDED.set(n.t.id, body.hidden); };
+    const who = [...new Set(n.t.comments.map((c) => c.author ?? 'someone'))].join(', ');
+    return h('div', { className: 'pr-note' },
+      h('div', { className: 'h fold', title: 'Click to fold or unfold', onclick: toggle }, arrow, 'GitHub thread', n.t.resolved ? ' · resolved' : '',
+        h('span', { className: 'muted ellipsis', style: 'font-weight:400' }, `${who} · ${n.t.comments.length} ${n.t.comments.length === 1 ? 'comment' : 'comments'}`)),
+      body);
   }
   const d = n.d;
   const box = h('div', { className: 'pr-note draft' });
@@ -436,7 +451,7 @@ function sidePanel(app, path, hunk, file, close) {
       commits.length ? commits.map((c) => commitRow(app, c, ix.commitIndex.get(c.sha) ?? 0)) : h('div', { className: 'muted' }, 'No commit found for these lines.')),
     ghThreads.length ? section(app, `github`, 'GitHub threads', `${ghThreads.length}${openThreads ? `, ${openThreads} open` : ''}`,
       ghThreads.map((t) => h('div', { className: 'card' }, h('div', { className: 'head' }, h('span', { className: 't' }, `line ${t.line ?? t.originalLine}`), t.resolved ? badge('resolved', 'done') : badge('open', 'running')),
-        t.comments.map((c) => h('div', { style: 'margin:4px 0' }, h('b', {}, c.author ?? '?'), ' ', h('a', { href: c.url, target: '_blank', rel: 'noopener', className: 'muted' }, c.at?.slice(0, 10)), app.md(c.body.slice(0, 800)))))), openThreads > 0) : '',
+        t.comments.map((c) => ghComment(app, c)))), openThreads > 0) : '',
     risk ? section(app, 'risk', 'Why this risk', null, h('ul', {}, [...risk.reasons, ...risk.signals.map((x) => `signal: ${x}`)].map((x) => h('li', {}, x)))) : '',
     f.status !== 'A' && hk.oldLines > 0 ? section(app, 'origin', 'Who wrote the replaced lines', null, [h('button', { className: 'small', onclick: findOrigin }, 'Find the PR'), origin]) : '',
     blast.length || related.length ? section(app, 'users', 'Users of the changed code', blast.reduce((n, s) => n + s.users.length, 0) + related.length, [
@@ -655,8 +670,8 @@ export async function walkthrough(app, { refresh } = {}) {
   const n = Math.min(Math.max(0, +(args[0] ?? 0)), steps.length - 1);
   const step = steps[n];
   const paths = stepPaths(app, n);
-  // "*" shows all files of the step in one view
-  const all = args[1] === '*' && paths.length > 1;
+  // all files of the step in one view by default ("*"); a click on a file shows only that file
+  const all = !paths.includes(args[1]) && paths.length > 1;
   const path = all ? '*' : paths.includes(args[1]) ? args[1] : paths[0];
   const shown = all ? paths : path ? [path] : [];
   try { localStorage.setItem(walkKey(app), JSON.stringify([n, path ?? null])); } catch {}
@@ -667,13 +682,19 @@ export async function walkthrough(app, { refresh } = {}) {
   const host = h('div', { className: 'diffhost' });
   const split = new Map(paths.map((p) => [p, splitByStep(S.data.files.find((x) => x.path === p), n, S.results.units.units, steps)]));
   const partial = (p) => split.get(p).own.length < split.get(p).total;
-  // one file at a time, like the pages of a step; "*" shows all of them
-  const fi = paths.indexOf(path);
-  const nextFile = () => (fi >= 0 && fi < paths.length - 1 ? app.go('walkthrough', n, paths[fi + 1]) : n < steps.length - 1 && app.go('walkthrough', n + 1));
-  const prevFile = () => (fi > 0 ? app.go('walkthrough', n, paths[fi - 1]) : n > 0 && app.go('walkthrough', n - 1));
-  const pick = h('select', { title: 'The files of this step', onchange: () => app.go('walkthrough', n, pick.value) },
-    paths.length > 1 ? h('option', { value: '*', selected: all }, `All ${paths.length} files`) : '',
-    paths.map((p, i) => h('option', { value: p, selected: p === path }, `${i + 1}. ${p.split('/').pop()}${partial(p) ? ` · ${split.get(p).own.length} of ${split.get(p).total} hunks` : ''}`)));
+  // the pages of a step: all files, then each file; past the last page is the next step
+  const pages = paths.length > 1 ? ['*', ...paths] : paths;
+  const fi = pages.indexOf(path);
+  const nextFile = () => (fi < pages.length - 1 ? app.go('walkthrough', n, pages[fi + 1]) : n < steps.length - 1 && app.go('walkthrough', n + 1));
+  const prevFile = () => (fi > 0 ? app.go('walkthrough', n, pages[fi - 1]) : n > 0 && app.go('walkthrough', n - 1));
+  const chip = (p, label, title, extra) => h('a', { className: `fchip${p === path ? ' on' : ''}`, href: app.link('walkthrough', n, p), title }, label, extra);
+  // the arrows come first, so a long file name does not move them
+  const chips = h('div', { className: 'fchips' },
+    paths.length > 1 ? [h('button', { className: 'icon', title: 'Previous file ([)', onclick: prevFile }, '‹'), h('button', { className: 'icon', title: 'Next file (])', onclick: nextFile }, '›')] : '',
+    paths.length > 1 ? chip('*', `All ${paths.length} files`, 'All files of this step in one view') : '',
+    paths.map((p) => partial(p)
+      ? chip(p, p.split('/').pop(), `${p}\n${split.get(p).own.length} of its ${split.get(p).total} hunks are in this step`, h('span', { className: 'muted' }, ` ${split.get(p).own.length}/${split.get(p).total}`))
+      : chip(p, p.split('/').pop(), p)));
   const rest = (p) => h('span', { className: 'muted' },
     `${split.get(p).own.length} of ${split.get(p).total} hunks of ${p.split('/').pop()} are in this step.`,
     split.get(p).otherSteps.length ? [' Others: ', split.get(p).otherSteps.map((i, j) => [j ? ', ' : '', h('a', { onclick: () => app.go('walkthrough', i, p), title: steps[i].title }, `step ${i + 1}`)])] : '',
@@ -684,9 +705,8 @@ export async function walkthrough(app, { refresh } = {}) {
       h('button', { className: 'icon', title: 'Previous step (p)', disabled: n === 0, onclick: () => app.go('walkthrough', n - 1) }, '‹'),
       h('button', { className: 'icon', title: 'Next step (n)', disabled: n === steps.length - 1, onclick: () => app.go('walkthrough', n + 1) }, '›')),
     desc,
-    paths.length ? h('div', { className: 'stepper' }, pick,
-      h('button', { className: 'icon', title: 'Previous file ([)', onclick: prevFile }, '‹'), h('button', { className: 'icon', title: 'Next file (])', onclick: nextFile }, '›'),
-      !all && path && partial(path) ? rest(path) : all && shown.some(partial) ? h('span', { className: 'muted' }, 'Some files have more hunks in other steps.') : '') : '');
+    paths.length ? chips : '',
+    !all && path && partial(path) ? h('div', { className: 'stepper' }, rest(path)) : '');
   page(app, n, h('section', { id: 'center' }, head, h('div', { className: 'diffwrap' }, host)));
   Object.assign(ON, { viewKey, notesFor: null });
   ON.key = (e) => {
@@ -723,14 +743,6 @@ export async function walkthrough(app, { refresh } = {}) {
   if (n + 1 < steps.length) for (const p of stepPaths(app, n + 1).slice(0, 2)) {
     const f = S.data.files.find((x) => x.path === p);
     if (!f.binary) app.fileData(p).then((d) => prefetch([stepItem(app, n + 1, f, d)]));
-  }
-  // back to the place where the reviewer left this step, else the first marked line
-  const key = `${S.id}:walk:${n}:${path}`;
-  if (app.scrolls.get(key)) keepScroll(app, host, `walk:${n}:${path}`);
-  else {
-    const firstOwn = own.findIndex((x) => x.length);
-    if (firstOwn >= 0) setTimeout(() => ON.view?.scrollTo(own[firstOwn][0].added[0] ?? own[firstOwn][0].newStart, 'additions', loaded[firstOwn].f.path), 150);
-    keepScroll(app, host, `walk:${n}:${path}`);
   }
 }
 

@@ -251,7 +251,11 @@ test('"Ask Codex" resumes the Codex session of the finding', async () => {
     return a?.status !== 'running' && a;
   });
   assert.equal(m.text, 'codex follow-up answer');
-  assert.equal(t.calls().filter((c) => c.bin === 'codex').at(-1).resume, true);
+  const call = t.calls().filter((c) => c.bin === 'codex').at(-1);
+  assert.equal(call.resume, true);
+  // the session found all bugs, so the question names its bug
+  assert.match(call.prompt, /^This question is about one of the bugs that you found: "a real bug" \(\w+, at a\.txt:\d+(-\d+)?\)\./);
+  assert.match(call.prompt, /Question: Is it real\?/);
 });
 
 test('the viewed state and drafts are stored; a local review cannot export', async () => {

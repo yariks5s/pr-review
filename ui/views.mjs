@@ -655,8 +655,8 @@ export async function walkthrough(app, { refresh } = {}) {
   const n = Math.min(Math.max(0, +(args[0] ?? 0)), steps.length - 1);
   const step = steps[n];
   const paths = stepPaths(app, n);
-  // "*" shows all files of the step in one view
-  const all = args[1] === '*' && paths.length > 1;
+  // all files of the step in one view by default ("*"); a click on a file shows only that file
+  const all = !paths.includes(args[1]) && paths.length > 1;
   const path = all ? '*' : paths.includes(args[1]) ? args[1] : paths[0];
   const shown = all ? paths : path ? [path] : [];
   try { localStorage.setItem(walkKey(app), JSON.stringify([n, path ?? null])); } catch {}
@@ -671,9 +671,12 @@ export async function walkthrough(app, { refresh } = {}) {
   const fi = paths.indexOf(path);
   const nextFile = () => (fi >= 0 && fi < paths.length - 1 ? app.go('walkthrough', n, paths[fi + 1]) : n < steps.length - 1 && app.go('walkthrough', n + 1));
   const prevFile = () => (fi > 0 ? app.go('walkthrough', n, paths[fi - 1]) : n > 0 && app.go('walkthrough', n - 1));
-  const pick = h('select', { title: 'The files of this step', onchange: () => app.go('walkthrough', n, pick.value) },
-    paths.length > 1 ? h('option', { value: '*', selected: all }, `All ${paths.length} files`) : '',
-    paths.map((p, i) => h('option', { value: p, selected: p === path }, `${i + 1}. ${p.split('/').pop()}${partial(p) ? ` · ${split.get(p).own.length} of ${split.get(p).total} hunks` : ''}`)));
+  const chip = (p, label, title, extra) => h('a', { className: `fchip${p === path ? ' on' : ''}`, href: app.link('walkthrough', n, p), title }, label, extra);
+  const chips = h('div', { className: 'fchips' },
+    paths.length > 1 ? chip('*', `All ${paths.length} files`, 'All files of this step in one view') : '',
+    paths.map((p) => partial(p)
+      ? chip(p, p.split('/').pop(), `${p}\n${split.get(p).own.length} of its ${split.get(p).total} hunks are in this step`, h('span', { className: 'muted' }, ` ${split.get(p).own.length}/${split.get(p).total}`))
+      : chip(p, p.split('/').pop(), p)));
   const rest = (p) => h('span', { className: 'muted' },
     `${split.get(p).own.length} of ${split.get(p).total} hunks of ${p.split('/').pop()} are in this step.`,
     split.get(p).otherSteps.length ? [' Others: ', split.get(p).otherSteps.map((i, j) => [j ? ', ' : '', h('a', { onclick: () => app.go('walkthrough', i, p), title: steps[i].title }, `step ${i + 1}`)])] : '',
@@ -684,9 +687,8 @@ export async function walkthrough(app, { refresh } = {}) {
       h('button', { className: 'icon', title: 'Previous step (p)', disabled: n === 0, onclick: () => app.go('walkthrough', n - 1) }, '‹'),
       h('button', { className: 'icon', title: 'Next step (n)', disabled: n === steps.length - 1, onclick: () => app.go('walkthrough', n + 1) }, '›')),
     desc,
-    paths.length ? h('div', { className: 'stepper' }, pick,
-      h('button', { className: 'icon', title: 'Previous file ([)', onclick: prevFile }, '‹'), h('button', { className: 'icon', title: 'Next file (])', onclick: nextFile }, '›'),
-      !all && path && partial(path) ? rest(path) : all && shown.some(partial) ? h('span', { className: 'muted' }, 'Some files have more hunks in other steps.') : '') : '');
+    paths.length ? chips : '',
+    !all && path && partial(path) ? h('div', { className: 'stepper' }, rest(path)) : '');
   page(app, n, h('section', { id: 'center' }, head, h('div', { className: 'diffwrap' }, host)));
   Object.assign(ON, { viewKey, notesFor: null });
   ON.key = (e) => {

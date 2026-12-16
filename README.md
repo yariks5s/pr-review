@@ -4,7 +4,7 @@ AI help for the review of GitHub pull requests, on your own machine.
 
 Paste a PR link. prreview analyzes the PR in the background with Claude and Codex, and then shows it as a story that you read step by step. For each change you see what it does and why the author made it, with quotes from the commits and the PR. You also see the risky parts, the bugs that Codex found, and the answers to your questions next to the code.
 
-![A step of the walkthrough: the files of the step, one at a time, with the intent of each change in the diff](docs/screenshots/walkthrough.webp)
+![A step of the walkthrough: all files of the step in one view, with the intent of each change in the diff](docs/screenshots/walkthrough.webp)
 
 - [Quick start](#quick-start)
 - [A tour of the review page](#a-tour-of-the-review-page)
@@ -60,7 +60,7 @@ The summary of the PR, its top risks with links to their files, the bugs, the qu
 
 ### Walkthrough
 
-The story of the PR in reading order. Each step has a short title and a description. You see the files of the step one at a time. The intent of each change is in the diff: what it does and why, and if the why is *stated* by the author or *inferred* from the code. A file with changes in several steps shows in each step only the changes of that step. A step gets a ✓ when you viewed all its changes.
+The story of the PR in reading order. Each step has a short title and a description. You see all files of the step in one view, one card per file. Click a file above the diff to see only that file. The intent of each change is in the diff: what it does and why, and if the why is *stated* by the author or *inferred* from the code. A file with changes in several steps shows in each step only the changes of that step. A step gets a ✓ when you viewed all its changes.
 
 ### Files and questions
 
@@ -104,7 +104,7 @@ Right-click a name in the code for Go to Definition, Go to Implementations and F
 | Key | Action |
 |---|---|
 | `n`, `p` | next and previous step (walkthrough and bug walkthrough) |
-| `]`, `[` | next and previous file of a step |
+| `]`, `[` | next and previous file of a step, when it shows one file |
 | `j`, `k` | next and previous hunk of a file |
 | `v` | mark the hunk viewed |
 | `c` or `?` | ask about the selected lines |

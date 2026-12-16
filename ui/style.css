@@ -200,7 +200,14 @@ tr.click:hover, tr.on { background: var(--panel); }
 .desc { cursor: pointer; max-width: 1000px; }
 .desc p { margin: 2px 0; }
 .stepper { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12.5px; }
-.stepper select { max-width: 380px; }
+.fchips { display: flex; flex-wrap: wrap; gap: 4px; }
+.fchip { display: inline-flex; align-items: center; height: 24px; padding: 0 9px; border: 1px solid var(--line); border-radius: 12px; color: var(--fg); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; text-decoration: none; }
+.fchip:hover { background: var(--panel); }
+.fchip.on { background: var(--fg); border-color: var(--fg); color: var(--bg); }
+.fchip.on .muted { color: inherit; opacity: .7; }
+/* a view with several files: each file is a card on a grey background */
+.diffhost.multi { background: var(--panel); }
+.diffhost.multi diffs-container { display: block; margin-inline: 10px; border-radius: 8px; overflow: clip; background: var(--bg); box-shadow: 0 0 0 1px var(--line), 0 1px 4px light-dark(rgba(0,0,0,.07), rgba(0,0,0,.5)); }
 .dots { display: inline-flex; gap: 3px; flex-wrap: wrap; }
 .dot2 { min-width: 22px; height: 22px; padding: 0 5px; border-radius: 11px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; background: var(--panel2); color: var(--muted); }
 .dot2:hover { text-decoration: none; color: var(--fg); }

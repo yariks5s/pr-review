@@ -132,7 +132,7 @@ const QUERY = `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String
   closingIssuesReferences(first:20){nodes{number title body url}}
   timelineItems(first:100,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]){nodes{... on HeadRefForcePushedEvent{createdAt actor{login} beforeCommit{oid} afterCommit{oid}}}}
   reviewThreads(first:50,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine startLine diffSide
-    comments(first:50){nodes{author{login} body createdAt url originalCommit{oid} commit{oid}}}}}}}}`;
+    comments(first:50){nodes{author{login} body bodyHTML createdAt url originalCommit{oid} commit{oid}}}}}}}}`;
 
 export async function collectGithub(bin, owner, repo, number) {
   const api = `repos/${owner}/${repo}`;
@@ -150,7 +150,7 @@ export async function collectGithub(bin, owner, repo, number) {
     forcePushes: nodes[0].timelineItems.nodes.map((n) => ({ at: n.createdAt, actor: n.actor?.login, before: n.beforeCommit?.oid, after: n.afterCommit?.oid })),
     threads: nodes.flatMap((p) => p.reviewThreads.nodes).map((t) => ({
       id: t.id, resolved: t.isResolved, outdated: t.isOutdated, path: t.path, line: t.line, originalLine: t.originalLine, startLine: t.startLine, side: t.diffSide,
-      comments: t.comments.nodes.map((c) => ({ author: c.author?.login, body: c.body, at: c.createdAt, url: c.url, commit: c.originalCommit?.oid })),
+      comments: t.comments.nodes.map((c) => ({ author: c.author?.login, body: c.body, html: c.bodyHTML, at: c.createdAt, url: c.url, commit: c.originalCommit?.oid })),
     })),
     reviews: (await all(`${api}/pulls/${number}/reviews`)).map((r) => ({ id: r.id, author: r.user?.login, state: r.state, body: r.body, at: r.submitted_at, commit: r.commit_id, url: r.html_url })),
     comments: (await all(`${api}/issues/${number}/comments`)).map((c) => ({ author: c.user?.login, body: c.body, at: c.created_at, url: c.html_url })),

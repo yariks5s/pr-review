@@ -104,7 +104,7 @@ Right-click a name in the code for Go to Definition, Go to Implementations and F
 | Key | Action |
 |---|---|
 | `n`, `p` | next and previous step (walkthrough and bug walkthrough) |
-| `]`, `[` | next and previous file of a step, when it shows one file |
+| `]`, `[` | next and previous file of a step |
 | `j`, `k` | next and previous hunk of a file |
 | `v` | mark the hunk viewed |
 | `c` or `?` | ask about the selected lines |

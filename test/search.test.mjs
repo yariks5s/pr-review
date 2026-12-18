@@ -48,7 +48,7 @@ const NAMES = ['a', 'ab', 'ac', 'a b/c.txt', 'q[a', 'q[b', 'qz', 'r\\a', 'r\\b',
 // a heavy file, so that two light files share one pathspec, and three do not
 const HEAVY = ['heavy.txt', 'filler\n'.repeat(124000)];
 
-let fx, code, names, bytes, twice, t, text, cpp, odd, raw, dup;
+let fx, code, names, bytes, twice, many, t, text, cpp, odd, raw, dup, big;
 before(async () => {
   fx = makeFixture();
   code = codeRepo();
@@ -57,6 +57,8 @@ before(async () => {
   bytes = treeRepo([['good.txt', 'needle\n'], [Buffer.from([0x80]), 'needle\n'], [Buffer.from([0x81]), 'needle\n']]);
   // the name of the large file is the escaped form of the start of the two others
   twice = treeRepo([['q[a', 'needle\n'], ['q[b', 'needle\n'], ['q\\[*', 'needle\n'.repeat(3000) + 'filler\n'.repeat(430000)]]);
+  // more path text below a name with a bracket than the arguments of one process can hold
+  many = treeRepo(Array.from({ length: 12000 }, (_, i) => [`[src]/${String(i).padStart(5, '0')}${'x'.repeat(180)}.txt`, i ? 'filler\n' : 'needle\n']));
   t = await startTestServer();
   text = (await t.api('POST', '/api/reviews', { dir: fx.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
   cpp = (await t.api('POST', '/api/reviews', { dir: code.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
@@ -66,7 +68,9 @@ before(async () => {
   dup = (await t.api('POST', '/api/reviews', { dir: twice.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
   await t.waitDone(odd);
   await t.waitDone(raw);
+  big = (await t.api('POST', '/api/reviews', { dir: many.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
   await t.waitDone(dup);
+  await t.waitDone(big);
   await t.waitDone(cpp);
 });
 after(async () => {
@@ -76,6 +80,7 @@ after(async () => {
   names.cleanup();
   bytes.cleanup();
   twice.cleanup();
+  many.cleanup();
 });
 
 const search = (id, q, opts = '') => t.get(`/api/reviews/${id}/search?q=${encodeURIComponent(q)}${opts}`);
@@ -129,4 +134,8 @@ test('a search reads each file once, so the limit counts no line twice', async (
   const res = await search(dup, 'needle');
   assert.equal(res.total, 3002);
   assert.equal(res.truncated, false);
+});
+
+test('a search works on a tree with more path text than the arguments of a process can hold', async () => {
+  assert.deepEqual(places(await search(big, 'needle')), [`[src]/00000${'x'.repeat(180)}.txt:1`]);
 });

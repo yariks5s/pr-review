@@ -33,14 +33,26 @@ function divide(files, n) {
   return groups.filter((g) => g.specs.length).map((g) => g.specs);
 }
 
+// the pathspecs of one process stay far below the limit of the system for arguments
+const ARGS = 256 * 1024;
+// one process with no pathspec
+const WHOLE = [[]];
+
+// the pathspecs of each grep process for the tree of a commit
+async function groupsOf(repoDir, rev) {
+  if (PROCESSES === 1) return WHOLE;
+  const out = await gitIn(repoDir)('ls-tree', '-r', '-l', '-z', rev);
+  // a name that is not utf-8 cannot be a pathspec
+  if (out.includes('\ufffd')) return WHOLE;
+  const groups = divide(out.split('\0').map((l) => /^\d+ blob \w+ +(\d+)\t(.*)$/s.exec(l)).filter(Boolean).map((m) => ({ path: m[2], weight: +m[1] + PER_FILE })), PROCESSES);
+  return groups.some((specs) => Buffer.byteLength(specs.join('\0')) > ARGS) ? WHOLE : groups;
+}
+
 const plans = new Map(); // repository and head -> the pathspecs of each grep process
 // ponytail: no eviction, a few hundred pathspecs per analyzed head
 function plan(repoDir, rev) {
   const key = `${repoDir}\0${rev}`;
-  if (!plans.has(key)) plans.set(key, gitIn(repoDir)('ls-tree', '-r', '-l', '-z', rev)
-    // a name that is not utf-8 cannot be a pathspec, so one process takes the whole tree
-    .then((out) => (out.includes('\ufffd') ? [[]] : divide(out.split('\0').map((l) => /^\d+ blob \w+ +(\d+)\t(.*)$/s.exec(l)).filter(Boolean).map((m) => ({ path: m[2], weight: +m[1] + PER_FILE })), PROCESSES)))
-    .catch((err) => { plans.delete(key); throw err; }));
+  if (!plans.has(key)) plans.set(key, groupsOf(repoDir, rev).catch((err) => { plans.delete(key); throw err; }));
   return plans.get(key);
 }
 
@@ -49,7 +61,7 @@ export const warm = (review) => void plan(review.repo_dir, review.head).catch(()
 
 // [{path, line, text}] of the lines at `rev` that match; opts: {regex, matchCase, word}; stops after `limit` lines
 // one git process for each list of pathspecs in groups
-async function grep(repoDir, rev, q, opts, { groups = [[]], limit = LIMIT, signal } = {}) {
+async function grep(repoDir, rev, q, opts, { groups = WHOLE, limit = LIMIT, signal } = {}) {
   const args = ['-c', 'grep.threads=2', 'grep', '-n', '-z', '-I', opts.regex ? '-E' : '-F', ...(opts.matchCase ? [] : ['-i']), ...(opts.word ? ['-w'] : []), '-e', q, rev, '--'];
   const out = [];
   const stop = new AbortController();

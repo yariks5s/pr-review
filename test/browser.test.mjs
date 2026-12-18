@@ -114,3 +114,10 @@ test('in a browser: the left panel stays at its place when a file gets its check
     await page.until(`!${box}.checked`);
   }
 });
+
+test('in a browser: an answer of the AI shows its time and what the agent read', { skip }, async () => {
+  const { body: thread } = await t.api('POST', `/api/reviews/${id}/threads`, { ranges: [{ path: 'a.txt', side: 'additions', start: 3, end: 3 }], question: 'Why?' });
+  await t.until(async () => (await t.get(`/api/reviews/${id}`)).threads.find((x) => x.id === thread.id).messages.some((m) => m.role === 'assistant' && m.status === 'done'));
+  await page.js('location.reload()');
+  assert.match(await page.until('[...document.querySelectorAll(".pr-note .msg.assistant")].map((m) => m.textContent).find((x) => / s · /.test(x))'), /\d s · 1 file read$/);
+});

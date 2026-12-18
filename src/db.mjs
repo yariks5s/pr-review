@@ -107,6 +107,7 @@ export function openDb(path) {
   `);
   // columns added after version 2, without a loss of data
   if (!db.prepare('PRAGMA table_info(message)').all().some((c) => c.name === 'source')) db.exec("ALTER TABLE message ADD COLUMN source TEXT NOT NULL DEFAULT 'agent'");
+  if (!db.prepare('PRAGMA table_info(message)').all().some((c) => c.name === 'stats')) db.exec('ALTER TABLE message ADD COLUMN stats TEXT');
   // JSON {head, start, end}: the place of a draft before a push changed its lines
   if (!db.prepare('PRAGMA table_info(draft)').all().some((c) => c.name === 'outdated')) db.exec('ALTER TABLE draft ADD COLUMN outdated TEXT');
   // the head that a stage output is of

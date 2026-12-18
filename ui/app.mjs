@@ -198,7 +198,9 @@ export function threadNode(t, { compact = false } = {}) {
     const deeper = m.source === 'analysis' && !busy && i === t.messages.length - 1 && h('div', { className: 'row', style: 'margin-top:4px' },
       badge('from the analysis', 'done'),
       h('button', { className: 'small', onclick: async () => { try { await api('POST', `/api/threads/${t.id}`, { question }); await reload(); } catch (err) { toast(err.message); } } }, 'Ask the AI for more'));
-    box.append(h('div', { className: `msg ${m.role}` }, body, deeper || ''));
+    // what the answer cost: its time, and what the agent read and ran
+    const cost = m.stats && h('div', { className: 'muted', style: 'font-size:11px' }, [`${m.stats.seconds} s`, m.stats.reads && `${m.stats.reads} ${m.stats.reads === 1 ? 'file' : 'files'} read`, m.stats.commands && `${m.stats.commands} ${m.stats.commands === 1 ? 'command' : 'commands'}`].filter(Boolean).join(' · '));
+    box.append(h('div', { className: `msg ${m.role}` }, body, deeper || '', cost || ''));
   }
   const input = h('input', { className: 'grow', placeholder: 'Ask a follow-up question', onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Enter') send(); } });
   const send = async () => {

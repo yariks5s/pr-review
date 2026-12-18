@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { makeFixture } from './fixture.mjs';
 import { startTestServer } from './helpers.mjs';
 
-// a small C++ repository: an interface, one implementation, one user; the PR changes Circle.cpp
+// a small C++ repository: an interface, one implementation, one user; the PR changes Circle.cpp and use.cpp
 function codeRepo() {
   const dir = mkdtempSync(join(tmpdir(), 'prreview-code-'));
   const env = { ...process.env, GIT_AUTHOR_NAME: 'Fx', GIT_AUTHOR_EMAIL: 'fx@example.com', GIT_COMMITTER_NAME: 'Fx', GIT_COMMITTER_EMAIL: 'fx@example.com', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
@@ -21,6 +21,7 @@ function codeRepo() {
   git('add', '-A'); git('commit', '-q', '-m', 'base');
   git('checkout', '-q', '-b', 'pr');
   write('Circle.cpp', '#include "Circle.h"\ndouble Circle::area() const\n{\n    return 3.14 * r * r;\n}\n');
+  write('use.cpp', 'double total(const IShape & s)\n{\n    return 2 * s.area();\n}\n');
   git('commit', '-q', '-am', 'pr: precise area');
   return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
@@ -141,4 +142,22 @@ test('a search reads each file once, so the limit counts no line twice', async (
 
 test('a search works on a tree with more path text than the arguments of a process can hold', async () => {
   assert.deepEqual(places(await search(big, 'needle')), [`[src]/00000${'x'.repeat(180)}.txt:1`]);
+});
+
+test('a question about code comes with the definitions of the names that the code calls, also from other files', async () => {
+  const { body: thread } = await t.api('POST', `/api/reviews/${cpp}/threads`, { ranges: [{ path: 'use.cpp', side: 'additions', start: 3, end: 3 }], question: 'What does this call?' });
+  await t.until(async () => (await t.get(`/api/reviews/${cpp}`)).threads.find((x) => x.id === thread.id).messages.some((m) => m.role === 'assistant' && m.status !== 'running'));
+  const { prompt } = t.calls().filter((c) => c.bin === 'claude' && c.task === 'ask').at(-1);
+  // the place of the definition, and its body
+  assert.match(prompt, /^- area: Circle\.cpp:2 `double Circle::area\(\) const`$/m);
+  assert.match(prompt, /### Functions that the selection calls\narea at Circle\.cpp:2\n```cpp\n[^`]*return 3\.14 \* r \* r;/);
+  // a declaration is not a definition
+  assert.doesNotMatch(prompt, /^- area: (Base|Circle)\.h/m);
+});
+
+test('a question about old code comes with the old version of the function that the code called', async () => {
+  const { body: thread } = await t.api('POST', `/api/reviews/${cpp}/threads`, { ranges: [{ path: 'use.cpp', side: 'deletions', start: 3, end: 3 }], question: 'What did this call do before the PR?' });
+  await t.until(async () => (await t.get(`/api/reviews/${cpp}`)).threads.find((x) => x.id === thread.id).messages.some((m) => m.role === 'assistant' && m.status !== 'running'));
+  const { prompt } = t.calls().filter((c) => c.bin === 'claude' && c.task === 'ask').at(-1);
+  assert.match(prompt, /### Functions that the selection calls\narea at Circle\.cpp:2\n```cpp\n[^`]*return 3 \* r \* r;/);
 });

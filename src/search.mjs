@@ -144,13 +144,16 @@ function implementsRe(name) {
   ];
 }
 
-// the lines of the tree that define each name: Map name -> [{path, line, text}]
-export async function definitions(review, names) {
+// the lines of the tree of a commit that define each name: Map name -> [{path, line, text}]
+export async function definitions(repoDir, rev, names) {
   const known = names.filter((n) => NAME.test(n));
   if (!known.length) return new Map();
   // one grep for all names; a common name has many lines, so the limit is high
-  const { hits } = await grep(review.repo_dir, review.head, known, { word: true, matchCase: true }, { groups: await plan(review.repo_dir, review.head), limit: 50000 });
-  return new Map(known.map((name) => [name, hits.filter((h) => definesRe(name).some((re) => re.test(h.text)))]));
+  const { hits } = await grep(repoDir, rev, known, { word: true, matchCase: true }, { groups: await plan(repoDir, rev), limit: 50000 });
+  return new Map(known.map((name) => {
+    const defines = definesRe(name);
+    return [name, hits.filter((h) => defines.some((re) => re.test(h.text)))];
+  }));
 }
 
 export async function searchSymbol(review, query, changed, related, signal) {

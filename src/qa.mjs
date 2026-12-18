@@ -174,18 +174,22 @@ export class Questions {
   // where the tree defines the names of the selection, for a question to the AI
   async defined(review, files, facts) {
     const namesOf = (x) => [...new Set([...calledNames(x.selected), x.enclosing].filter(Boolean))];
-    const found = await definitions(review, [...new Set(facts.items.flatMap(namesOf))].slice(0, 12));
+    const names = [...new Set(facts.items.flatMap(namesOf))].slice(0, 12);
+    const found = new Map();
     const changed = new Set(files.map((f) => f.path));
     for (const x of facts.items) {
+      // old code gets the definitions of the base, not of the PR head
+      const rev = x.old ? review.base : review.head;
+      if (!found.has(rev)) found.set(rev, await definitions(review.repo_dir, rev, names));
       const shown = (p) => p.path === x.filePath && p.line >= x.shownRange[0] && p.line <= x.shownRange[1];
       // the changed files first; a name with many definitions is too common to help
-      x.defined = namesOf(x).map((name) => ({ name, places: (found.get(name) ?? []).filter((p) => !shown(p)).toSorted((a, b) => changed.has(b.path) - changed.has(a.path)) }))
+      x.defined = namesOf(x).map((name) => ({ name, places: (found.get(rev).get(name) ?? []).filter((p) => !shown(p)).toSorted((a, b) => changed.has(b.path) - changed.has(a.path)) }))
         .filter((d) => d.places.length && d.places.length <= 8);
       for (const d of x.defined) {
         if (x.callees.length >= 3) break;
         if (d.name === x.enclosing || x.callees.some((c) => c.name === d.name)) continue;
         const [place] = d.places;
-        const body = functionAt((await facts.show(review.head, place.path)) ?? '', place.line);
+        const body = functionAt((await facts.show(rev, place.path)) ?? '', place.line);
         if (body) x.callees.push({ name: d.name, file: place.path, line: place.line, body });
       }
     }

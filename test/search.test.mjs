@@ -1,9 +1,9 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { makeFixture } from './fixture.mjs';
 import { startTestServer } from './helpers.mjs';
 
@@ -25,20 +25,44 @@ function codeRepo() {
   return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-let fx, code, t, text, cpp;
+// file names that are special in a pathspec, or that share a start
+const NAMES = ['a', 'ab', 'ac', 'a b/c.txt', 'q[a', 'q[b', 'qz', 'r\\a', 'r\\b', 'rz', ':ca', ':cb', ':z', 's*a', 's*b', 'sz', 't?a', 't?b', 'tz', 'dir/sub/deep.txt', 'dir/sub2/deep.txt', 'ü/😀x.txt', '😀y.txt', '😁z.txt'];
+function namesRepo() {
+  const dir = mkdtempSync(join(tmpdir(), 'prreview-names-'));
+  const env = { ...process.env, GIT_AUTHOR_NAME: 'Fx', GIT_AUTHOR_EMAIL: 'fx@example.com', GIT_COMMITTER_NAME: 'Fx', GIT_COMMITTER_EMAIL: 'fx@example.com', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+  const git = (...args) => execFileSync('git', args, { cwd: dir, env, stdio: 'ignore' });
+  git('init', '-q', '-b', 'master');
+  for (const name of NAMES) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), 'needle\n');
+  }
+  // a heavy file, so that two light files share one pathspec, and three do not
+  writeFileSync(join(dir, 'heavy.txt'), 'filler\n'.repeat(124000));
+  git('add', '-A'); git('commit', '-q', '-m', 'base');
+  git('checkout', '-q', '-b', 'pr');
+  writeFileSync(join(dir, 'a'), 'needle\nmore\n');
+  git('commit', '-q', '-am', 'pr');
+  return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+let fx, code, names, t, text, cpp, odd;
 before(async () => {
   fx = makeFixture();
   code = codeRepo();
+  names = namesRepo();
   t = await startTestServer();
   text = (await t.api('POST', '/api/reviews', { dir: fx.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
   cpp = (await t.api('POST', '/api/reviews', { dir: code.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
+  odd = (await t.api('POST', '/api/reviews', { dir: names.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
   await t.waitDone(text);
+  await t.waitDone(odd);
   await t.waitDone(cpp);
 });
 after(async () => {
   await t.close();
   fx.cleanup();
   code.cleanup();
+  names.cleanup();
 });
 
 const search = (id, q, opts = '') => t.get(`/api/reviews/${id}/search?q=${encodeURIComponent(q)}${opts}`);
@@ -76,4 +100,10 @@ test('references are all the uses of the name, the changed file first', async ()
   assert.equal(places(res)[0], 'Circle.cpp:2');
   assert.deepEqual(places(res).sort(), ['Base.h:4', 'Circle.cpp:2', 'Circle.h:5', 'use.cpp:3']);
   assert.equal((await t.api('GET', `/api/reviews/${cpp}/symbol?name=a-b&kind=references`)).status, 400);
+});
+
+test('a search finds each file once, whatever its name', async () => {
+  const res = await search(odd, 'needle');
+  assert.deepEqual(places(res).sort(), NAMES.map((n) => `${n}:1`).sort());
+  assert.equal(res.total, NAMES.length);
 });

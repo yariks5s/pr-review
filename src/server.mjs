@@ -5,7 +5,7 @@ import { gunzipSync } from 'node:zlib';
 import { json, now, openDb } from './db.mjs';
 import { APP, loadConfig, loadPipelines } from './config.mjs';
 import { Cancelled, gitIn, run } from './git.mjs';
-import { searchSymbol, searchText } from './search.mjs';
+import { searchSymbol, searchText, warm } from './search.mjs';
 import { latestOutputs, loadReview, outputHeads, Pipelines } from './pipeline.mjs';
 import { QUICK, Questions } from './qa.mjs';
 import { buildReport, reportHtml, reportJson, reportMarkdown, reportName } from './report.mjs';
@@ -123,6 +123,7 @@ export async function startServer({ home, port }) {
     },
     'GET /api/reviews/:id': ({ id }) => {
       const { review, files } = reviewOr404(id);
+      if (review.head) warm(review);
       const run = db.prepare('SELECT * FROM pipeline_run WHERE review_id = ? ORDER BY id DESC LIMIT 1').get(id);
       return {
         review: { id: review.id, key: review.key, status: review.status, progress: review.progress, error: review.error, title: review.title, base: review.base, head: review.head, source: review.source, updated_at: review.updated_at },

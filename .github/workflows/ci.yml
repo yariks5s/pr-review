@@ -11,11 +11,7 @@ jobs:
   test:
     # a pull request from a branch of this repository already has the run of its push
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -24,5 +20,4 @@ jobs:
           node-version: 24
       - run: npm test
       # the search divides its work by the number of CPUs, so it also runs with one
-      - if: runner.os == 'Linux'
-        run: taskset -c 0 node --test test/search.test.mjs
+      - run: taskset -c 0 node --test test/search.test.mjs

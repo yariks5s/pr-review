@@ -28,7 +28,7 @@ The story of the PR in reading order. Each step has a short title and a descript
 
 The diff of each file, like an editor. Hover over a line to see the commit that wrote it. The bar at the right of the diff has one segment for each hunk, colored by its risk. Click a segment, or press `j` or `k`, to open the hunk in the side panel: its intent, its risk, its commits, its bugs, its review threads, and the PR that wrote the replaced lines. The check box of a file in the left panel marks all its hunks viewed.
 
-Select lines to ask a question about them, or to write a draft comment. Five quick questions (why, what can break, who calls this, is it tested, explain) get an answer from the analysis at once, with no AI call. Your own questions go to the AI with the context of the PR, and the answer shows next to the code. "Ask" in the header asks about a whole file or the whole PR.
+Select lines to ask a question about them, or to write a draft comment. Five quick questions (why, what can break, who calls this, is it tested, explain) get an answer from the analysis at once, with no AI call. Your own questions go to the AI with the context of the PR, and the answer shows next to the code. An answer of the AI shows its time, and how many files the agent read for it. "Ask" in the header asks about a whole file or the whole PR.
 
 ![A file with a question and its answer next to the code, and the side panel of the hunk](screenshots/files.webp)
 

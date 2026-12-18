@@ -133,6 +133,9 @@ test('a question about selected code gets an answer with checked quotes, and a f
   assert.equal(first.status, 'done', first.text);
   assert.match(first.text, /^Motivation: stated/);
   assert.deepEqual(first.checks.map((c) => c.ok), [true, false]);
+  // the time of the answer, and what the agent read and ran for it
+  assert.ok(first.stats.seconds >= 0, JSON.stringify(first.stats));
+  assert.deepEqual([first.stats.reads, first.stats.commands], [1, 0]);
 
   await t.api('POST', `/api/threads/${thread.id}`, { question: 'And then?' });
   const second = await answer(1);

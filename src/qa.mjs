@@ -60,7 +60,7 @@ export class Questions {
   thread(id) {
     const t = this.db.prepare('SELECT * FROM thread WHERE id = ?').get(id);
     if (!t) return null;
-    const messages = this.db.prepare('SELECT * FROM message WHERE thread_id = ? ORDER BY id').all(id).map((m) => ({ ...m, checks: json(m.checks) }));
+    const messages = this.db.prepare('SELECT * FROM message WHERE thread_id = ? ORDER BY id').all(id).map((m) => ({ ...m, checks: json(m.checks), stats: json(m.stats) }));
     return { ...t, anchor: json(t.anchor), messages };
   }
 
@@ -122,6 +122,7 @@ export class Questions {
       prompt = render('ask', { ...(await this.pack(review, files, t.anchor)), history, question });
     }
     const settings = finding ? stageSettings(config, 'codex') : qaSettings(config);
+    const started = Date.now();
     let text = '';
     const res = await runAgent({
       ...settings, prompt, system: render('qa-system', { bundle }), cwd, addDirs: [bundle], tools: 'read',
@@ -133,7 +134,9 @@ export class Questions {
     });
     if (!t.session_id && res.sessionId) this.db.prepare('UPDATE thread SET session_id = ? WHERE id = ?').run(res.sessionId, t.id);
     const final = res.text || text;
-    this.db.prepare("UPDATE message SET text = ?, status = 'done', checks = ? WHERE id = ?").run(final, JSON.stringify(await checkQuotes(review, final)), answerId);
+    // how long the answer took, and what the agent read and ran
+    const stats = { seconds: Math.round((Date.now() - started) / 100) / 10, reads: res.trace.reads.length, commands: res.trace.commands.length };
+    this.db.prepare("UPDATE message SET text = ?, status = 'done', checks = ?, stats = ? WHERE id = ?").run(final, JSON.stringify(await checkQuotes(review, final)), JSON.stringify(stats), answerId);
     this.notify({ type: 'thread', threadId: t.id, reviewId: t.review_id });
   }
 

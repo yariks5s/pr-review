@@ -67,7 +67,7 @@ export function rangeCss(ranges, kind, style) {
 
 // one CodeView with one or more items of one kind: diffs, or whole files
 // item: {kind: 'diff', name, oldName, old, new}, {kind: 'diff', name, patch} for some hunks only, or {kind: 'file', name, contents}
-// opts: {style, css, expand, notes: [{file?, side, line, key, ...}], renderNote(note), onLineEnter, onLineLeave, onLineClick, onSelect}
+// opts: {style, css, expand, notes: [{file?, side, line, key, ...}], renderNote(note), onLineEnter, onLineLeave, onSelect}
 // a note without `file` belongs to the first item
 export function mountView(host, itemOrItems, opts) {
   host.replaceChildren();
@@ -115,7 +115,6 @@ ${opts.css ?? ''}`,
     },
     onLineEnter: (line, entry) => opts.onLineEnter?.(lineInfo(line, entry)),
     onLineLeave: () => opts.onLineLeave?.(),
-    onLineClick: (line, entry) => opts.onLineClick?.(lineInfo(line, entry)),
     onLineSelectionEnd: (range, entry) => {
       if (!range) return;
       const side = kind === 'file' ? 'additions' : (range.endSide ?? range.side) === 'deletions' ? 'deletions' : 'additions';

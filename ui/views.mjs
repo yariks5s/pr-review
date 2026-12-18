@@ -502,7 +502,7 @@ export async function files(app, { refresh }) {
       f.status !== 'D' ? h('button', { className: 'ghost', title: 'Show the unchanged lines too', onclick: () => { S.wholeFile = !S.wholeFile; files(app, { refresh: false }); } }, S.wholeFile ? 'Changes only' : 'Whole file') : '',
       h('button', { className: viewedAll ? 'ok' : '', title: 'Mark all hunks of the file viewed', onclick: async () => { for (const hk of f.hunks) await app.api('POST', `/api/reviews/${S.id}/viewed`, { hash: hk.hash, viewed: !viewedAll }); await app.reload(); } }, viewedAll ? '✓ Viewed' : 'Mark viewed')),
     h('div', { className: 'diffwrap' }, host, bar));
-  // the side panel opens for a clicked hunk and closes with × or Esc
+  // the side panel opens from the risk bar, a link or j/k, and closes with × or Esc
   const sideGutter = gutter(app, 'side');
   const side = h('aside', { id: 'side' });
   sideGutter.hidden = side.hidden = true;
@@ -554,10 +554,6 @@ export async function files(app, { refresh }) {
       }
     },
     onLineLeave: () => (tip.hidden = true),
-    onLineClick: (l) => {
-      const hk = hunkAt(l.side, l.line);
-      if (hk) selectHunk(hk.id);
-    },
     onSelect: app.onSelect,
   });
   mounted(app);

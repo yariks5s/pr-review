@@ -34,7 +34,9 @@ export function run(cmd, args, { cwd, env, input, signal, onLine, timeoutMs, all
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Cancelled());
     const child = spawn(cmd, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
-    let stdout = '', stderr = '', rest = '', timedOut = false, aborted = false;
+    let stdout = '', stderr = '', timedOut = false, aborted = false;
+    // the chunks of a line that has no end yet: a long line is not read again with each chunk
+    let rest = [];
     const kill = () => {
       child.kill('SIGTERM');
       setTimeout(() => child.exitCode === null && child.kill('SIGKILL'), 5000).unref();
@@ -44,15 +46,20 @@ export function run(cmd, args, { cwd, env, input, signal, onLine, timeoutMs, all
     signal?.addEventListener('abort', onAbort, { once: true });
     child.stdout.setEncoding('utf8').on('data', (chunk) => {
       if (!onLine) return void (stdout += chunk);
-      rest += chunk;
-      for (let i; (i = rest.indexOf('\n')) >= 0; rest = rest.slice(i + 1)) if (i > 0) onLine(rest.slice(0, i));
+      let start = 0;
+      for (let i; (i = chunk.indexOf('\n', start)) >= 0; start = i + 1) {
+        const line = rest.join('') + chunk.slice(start, i);
+        rest = [];
+        if (line) onLine(line);
+      }
+      if (start < chunk.length) rest.push(chunk.slice(start));
     });
     child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr = (stderr + chunk).slice(-20000); });
     child.on('error', (err) => { clearTimeout(timer); reject(err); });
     child.on('close', (code) => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
-      if (onLine && rest) onLine(rest);
+      if (onLine && rest.length) onLine(rest.join(''));
       if (aborted) return reject(new Cancelled());
       if (timedOut) return reject(new Error(`${cmd} timed out after ${Math.round(timeoutMs / 60000)} min`));
       if (code !== 0 && !allowFail) return reject(new Error(`${cmd} exited with code ${code}: ${(stderr.trim() || stdout.trim()).slice(-3000)}`));

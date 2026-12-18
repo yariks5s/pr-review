@@ -10,7 +10,7 @@ export const chromePath = () => [process.env.CHROME_BIN, ...NAMES].find((bin) =>
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// a page at `url` that has run `script` first: js(expr), until(expr), mouse, key, type, errors, close
+// a page at `url` that has run `script` first: js(expr), until(expr), mouse, key, type, resize, errors, close
 export async function openPage(bin, url, script = '') {
   const dir = mkdtempSync(join(tmpdir(), 'prreview-chrome-'));
   const chrome = spawn(bin, ['--headless', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--window-size=1400,900', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -65,6 +65,7 @@ export async function openPage(bin, url, script = '') {
       await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
     },
     type: (text) => send('Input.insertText', { text }),
+    resize: (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }),
     async close() {
       sock.close();
       chrome.kill();

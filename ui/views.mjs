@@ -63,7 +63,8 @@ const TOOLS = [['history', 'History'], ['rounds', 'Since my review'], ['blast', 
 const lastStory = new Map(); // review id -> the hash of the last story page
 
 // the rail: the story (overview, bugs and the steps), or the files
-function rail(app, current) {
+// top: the scroll position to keep, for a rail that replaces the one on the page
+function rail(app, current, top) {
   const { S, h, index } = app;
   const mode = SEARCH.open ? 'search' : S.tab === 'files' ? 'files' : 'story';
   if (S.tab !== 'files') lastStory.set(S.id, location.hash);
@@ -86,7 +87,7 @@ function rail(app, current) {
     nav.append(h('div', { className: 'subseg' },
       h('a', { className: tree === 'changed' ? 'on' : '', onclick: () => set('changed') }, 'Changed'),
       h('a', { className: tree === 'all' ? 'on' : '', onclick: () => set('all') }, 'All files')));
-    if (tree === 'all') explorer(app, nav, current);
+    if (tree === 'all') explorer(app, nav, current, top);
     else changedFiles(app, nav, current);
     return nav;
   }
@@ -253,7 +254,7 @@ function changedFiles(app, tree, current) {
 // the repository at the head; a directory loads when it opens, and the directories of the open file are open
 const lsCache = new Map(); // "review:head:dir" -> entries
 const expandedKey = (app) => `expanded:${app.S.id}`;
-function explorer(app, tree, current) {
+function explorer(app, tree, current, top) {
   const { S, h, api } = app;
   const { viewed } = app.index();
   let open;
@@ -292,7 +293,7 @@ function explorer(app, tree, current) {
   };
   const body = h('div');
   tree.append(body);
-  render('', 0, body).then(() => tree.querySelector('.file.on')?.scrollIntoView({ block: 'center' }));
+  render('', 0, body).then(() => (top == null ? tree.querySelector('.file.on')?.scrollIntoView({ block: 'center' }) : (tree.scrollTop = top)));
 }
 
 // the open files above the editor, like the tabs of an editor
@@ -495,7 +496,9 @@ export async function files(app, { refresh }) {
   // a refresh keeps the diff and replaces the tree and the side panel
   if (refresh && ON.view && ON.path === path && ON.style === S.style && S.data.review.head === ON.head && ON.target === target) {
     const file = await app.fileData(path);
-    app.$('rail').replaceWith(rail(app, path));
+    const { scrollTop } = app.$('rail');
+    app.$('rail').replaceWith(rail(app, path, scrollTop));
+    app.$('rail').scrollTop = scrollTop;
     if (ON.sideOpen) app.$('side').replaceWith(sidePanel(app, path, ON.hunk, file, ON.closeSide));
     ON.view.setNotes(fileNotes(app, path, file));
     return;

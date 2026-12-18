@@ -33,8 +33,8 @@ function divide(files, n) {
   return groups.filter((g) => g.specs.length).map((g) => g.specs);
 }
 
-// the pathspecs of one process stay far below the limit of the system for arguments
-const ARGS = 256 * 1024;
+// what every system allows for the arguments and the environment of a process together
+const ARGS = 128 * 1024;
 // one process with no pathspec
 const WHOLE = [[]];
 
@@ -45,7 +45,9 @@ async function groupsOf(repoDir, rev) {
   // a name that is not utf-8 cannot be a pathspec
   if (out.includes('\ufffd')) return WHOLE;
   const groups = divide(out.split('\0').map((l) => /^\d+ blob \w+ +(\d+)\t(.*)$/s.exec(l)).filter(Boolean).map((m) => ({ path: m[2], weight: +m[1] + PER_FILE })), PROCESSES);
-  return groups.some((specs) => Buffer.byteLength(specs.join('\0')) > ARGS) ? WHOLE : groups;
+  // the pathspecs of a process get half of the room that the environment leaves
+  const room = (ARGS - Buffer.byteLength(Object.entries(process.env).flat().join('\0'))) / 2;
+  return groups.some((specs) => Buffer.byteLength(specs.join('\0')) > room) ? WHOLE : groups;
 }
 
 const plans = new Map(); // repository and head -> the pathspecs of each grep process

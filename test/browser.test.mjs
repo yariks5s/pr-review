@@ -1,0 +1,70 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { makeFixture } from './fixture.mjs';
+import { startTestServer } from './helpers.mjs';
+import { chromePath, openPage } from './browser.mjs';
+
+const bin = chromePath();
+// in CI a missing browser is an error, so that the test is not skipped without a notice
+if (!bin && process.env.CI) throw new Error('no Chrome found: set CHROME_BIN');
+
+// helpers in the page: all elements also in the shadow roots, and the place of a name in the code
+const HELPERS = `
+  window.deep = (sel) => { const out = []; const walk = (root) => { out.push(...root.querySelectorAll(sel)); for (const el of root.querySelectorAll('*')) if (el.shadowRoot) walk(el.shadowRoot); }; walk(document); return out; };
+  window.middle = (r) => ({ x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) });
+  window.nameAt = () => {
+    for (const line of deep('[data-line]')) {
+      const walk = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      for (let node; (node = walk.nextNode()); ) {
+        const m = /[A-Za-z_]\\w+/.exec(node.data);
+        if (!m) continue;
+        const range = document.createRange();
+        range.setStart(node, m.index); range.setEnd(node, m.index + m[0].length);
+        const at = middle(range.getBoundingClientRect());
+        // the line can be under a header
+        let hit = document.elementFromPoint(at.x, at.y);
+        for (let inner; hit?.shadowRoot && (inner = hit.shadowRoot.elementFromPoint(at.x, at.y)) && inner !== hit; ) hit = inner;
+        if (hit && line.contains(hit)) return { ...at, name: m[0] };
+      }
+    }
+    return null;
+  };`;
+
+let fx, t, id, page;
+before(async () => {
+  if (!bin) return;
+  fx = makeFixture();
+  t = await startTestServer();
+  id = (await t.api('POST', '/api/reviews', { dir: fx.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
+  await t.waitDone(id);
+  page = await openPage(bin, `${t.url}/#/r/${id}/files/a.txt`, HELPERS);
+});
+after(async () => {
+  await page?.close();
+  await t?.close();
+  fx?.cleanup();
+});
+
+test('in a browser: the diff of a file, the menu of the code and the find', { skip: !bin && 'no Chrome found: set CHROME_BIN' }, async () => {
+  const at = await page.until('deep("[data-line]").length && nameAt()');
+
+  // a click on a line opens no panel
+  await page.mouse(at);
+  assert.equal(await page.js('document.getElementById("side").hidden'), true);
+
+  // the right-click menu, and the references of the name from it
+  await page.mouse(await page.js('nameAt()'), 'right');
+  const items = await page.until('!document.getElementById("ctx").hidden && [...document.querySelectorAll("#ctx button")].map((b) => b.textContent)');
+  assert.ok(items.some((i) => i.startsWith('Go to Definition')), `${items}`);
+  assert.ok(items.includes(`Find “${at.name}” in FileCtrl+F`), `${items}`);
+  await page.mouse(await page.js('middle([...document.querySelectorAll("#ctx button")].find((b) => b.textContent.startsWith("Find All References")).getBoundingClientRect())'));
+  assert.match(await page.until('/result/.test(document.querySelector(".searchpanel .smeta")?.textContent) && document.querySelector(".searchpanel .smeta").textContent'), new RegExp(`References of ${at.name}.*[1-9]\\d* results? in`));
+
+  // Ctrl+F opens the find, and the text gets its matches
+  await page.key('f', 2);
+  await page.until('document.activeElement === document.querySelector(".findbox input")');
+  await page.type(at.name);
+  assert.match(await page.until('/ of /.test(document.querySelector(".findbox .fcount").textContent) && document.querySelector(".findbox .fcount").textContent'), /^1 of [1-9]/);
+
+  assert.deepEqual(page.errors, []);
+});

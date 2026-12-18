@@ -1,9 +1,9 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { makeFixture } from './fixture.mjs';
 import { startTestServer } from './helpers.mjs';
 
@@ -25,20 +25,62 @@ function codeRepo() {
   return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-let fx, code, t, text, cpp;
+// a repository with these files ([name, text]), and a pr branch that changes only marker.txt
+function treeRepo(files) {
+  const dir = mkdtempSync(join(tmpdir(), 'prreview-tree-'));
+  const env = { ...process.env, GIT_AUTHOR_NAME: 'Fx', GIT_AUTHOR_EMAIL: 'fx@example.com', GIT_COMMITTER_NAME: 'Fx', GIT_COMMITTER_EMAIL: 'fx@example.com', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+  const git = (...args) => execFileSync('git', args, { cwd: dir, env, stdio: 'ignore' });
+  git('init', '-q', '-b', 'master');
+  for (const [name, text] of [...files, ['marker.txt', 'base\n']]) {
+    // a name in bytes is not UTF-8
+    if (typeof name === 'string') mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(typeof name === 'string' ? join(dir, name) : Buffer.concat([Buffer.from(`${dir}/`), name]), text);
+  }
+  git('add', '-A'); git('commit', '-q', '-m', 'base');
+  git('checkout', '-q', '-b', 'pr');
+  writeFileSync(join(dir, 'marker.txt'), 'pr\n');
+  git('commit', '-q', '-am', 'pr');
+  return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+// file names that are special in a pathspec, or that share a start
+const NAMES = ['a', 'ab', 'ac', 'a b/c.txt', 'q[a', 'q[b', 'qz', 'r\\a', 'r\\b', 'rz', ':ca', ':cb', ':z', 's*a', 's*b', 'sz', 't?a', 't?b', 'tz', 'dir/sub/deep.txt', 'dir/sub2/deep.txt', 'ü/😀x.txt', '😀y.txt', '😁z.txt'];
+// a heavy file, so that two light files share one pathspec, and three do not
+const HEAVY = ['heavy.txt', 'filler\n'.repeat(124000)];
+
+let fx, code, names, bytes, twice, many, t, text, cpp, odd, raw, dup, big;
 before(async () => {
   fx = makeFixture();
   code = codeRepo();
+  names = treeRepo([...NAMES.map((n) => [n, 'needle\n']), HEAVY]);
+  // two names that are not UTF-8, and both read as the same text
+  bytes = treeRepo([['good.txt', 'needle\n'], [Buffer.from([0x80]), 'needle\n'], [Buffer.from([0x81]), 'needle\n']]);
+  // the name of the large file is the escaped form of the start of the two others
+  twice = treeRepo([['q[a', 'needle\n'], ['q[b', 'needle\n'], ['q\\[*', 'needle\n'.repeat(3000) + 'filler\n'.repeat(430000)]]);
+  // more path text below a name with a bracket than the arguments of one process can hold
+  many = treeRepo(Array.from({ length: 12000 }, (_, i) => [`[src]/${String(i).padStart(5, '0')}${'x'.repeat(180)}.txt`, i ? 'filler\n' : 'needle\n']));
   t = await startTestServer();
   text = (await t.api('POST', '/api/reviews', { dir: fx.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
   cpp = (await t.api('POST', '/api/reviews', { dir: code.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
+  odd = (await t.api('POST', '/api/reviews', { dir: names.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
   await t.waitDone(text);
+  raw = (await t.api('POST', '/api/reviews', { dir: bytes.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
+  dup = (await t.api('POST', '/api/reviews', { dir: twice.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
+  await t.waitDone(odd);
+  await t.waitDone(raw);
+  big = (await t.api('POST', '/api/reviews', { dir: many.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
+  await t.waitDone(dup);
+  await t.waitDone(big);
   await t.waitDone(cpp);
 });
 after(async () => {
   await t.close();
   fx.cleanup();
   code.cleanup();
+  names.cleanup();
+  bytes.cleanup();
+  twice.cleanup();
+  many.cleanup();
 });
 
 const search = (id, q, opts = '') => t.get(`/api/reviews/${id}/search?q=${encodeURIComponent(q)}${opts}`);
@@ -76,4 +118,24 @@ test('references are all the uses of the name, the changed file first', async ()
   assert.equal(places(res)[0], 'Circle.cpp:2');
   assert.deepEqual(places(res).sort(), ['Base.h:4', 'Circle.cpp:2', 'Circle.h:5', 'use.cpp:3']);
   assert.equal((await t.api('GET', `/api/reviews/${cpp}/symbol?name=a-b&kind=references`)).status, 400);
+});
+
+test('a search finds each file once, whatever its name', async () => {
+  const res = await search(odd, 'needle');
+  assert.deepEqual(places(res).sort(), NAMES.map((n) => `${n}:1`).sort());
+  assert.equal(res.total, NAMES.length);
+});
+
+test('a search reads the files with names that are not UTF-8', async () => {
+  assert.deepEqual(places(await search(raw, 'needle')), ['good.txt:1', '\ufffd:1']);
+});
+
+test('a search reads each file once, so the limit counts no line twice', async () => {
+  const res = await search(dup, 'needle');
+  assert.equal(res.total, 3002);
+  assert.equal(res.truncated, false);
+});
+
+test('a search works on a tree with more path text than the arguments of a process can hold', async () => {
+  assert.deepEqual(places(await search(big, 'needle')), [`[src]/00000${'x'.repeat(180)}.txt:1`]);
 });

@@ -1,30 +1,90 @@
 // search in the files of the PR head, and the definitions, implementations and references of a name, with git grep
-import { Cancelled, run } from './git.mjs';
+import { availableParallelism } from 'node:os';
+import { Cancelled, gitIn, run } from './git.mjs';
 
 const LIMIT = 5000;
 const NAME = /^[A-Za-z_]\w*$/;
+// git grep on a commit uses about two cores, so several of them share the tree
+const PROCESSES = Math.max(1, Math.min(16, availableParallelism() >> 1));
+// what it costs to open a file, in bytes of its content
+const PER_FILE = 16384;
+
+// pathspecs that divide the files into n groups of about the same weight
+function divide(files, n) {
+  // parts four times lighter than a group pack evenly
+  const light = files.reduce((sum, f) => sum + f.weight, 0) / (n * 4);
+  const parts = [];
+  // a start of the paths gets one more character until its files are light
+  const walk = (list, start) => {
+    const weight = list.reduce((sum, f) => sum + f.weight, 0);
+    if (list.length === 1) return parts.push({ spec: `:(literal)${list[0].path}`, weight });
+    // git also matches a pathspec by its literal text, so no escaped starts
+    if (weight <= light && !/^:|[*?[\\]/.test(start)) return parts.push({ spec: `${start}*`, weight });
+    const longer = (path) => path.slice(0, start.length + (path.codePointAt(start.length) > 0xffff ? 2 : 1));
+    for (const [next, sub] of Map.groupBy(list, (f) => longer(f.path))) walk(sub, next);
+  };
+  walk(files, '');
+  const groups = Array.from({ length: n }, () => ({ weight: 0, specs: [] }));
+  for (const part of parts.sort((a, b) => b.weight - a.weight)) {
+    const group = groups.reduce((min, g) => (g.weight < min.weight ? g : min));
+    group.weight += part.weight;
+    group.specs.push(part.spec);
+  }
+  return groups.filter((g) => g.specs.length).map((g) => g.specs);
+}
+
+// what every system allows for the arguments and the environment of a process together
+const ARGS = 128 * 1024;
+// one process with no pathspec
+const WHOLE = [[]];
+
+// the pathspecs of each grep process for the tree of a commit
+async function groupsOf(repoDir, rev) {
+  if (PROCESSES === 1) return WHOLE;
+  const out = await gitIn(repoDir)('ls-tree', '-r', '-l', '-z', rev);
+  // a name that is not utf-8 cannot be a pathspec
+  if (out.includes('\ufffd')) return WHOLE;
+  const groups = divide(out.split('\0').map((l) => /^\d+ blob \w+ +(\d+)\t(.*)$/s.exec(l)).filter(Boolean).map((m) => ({ path: m[2], weight: +m[1] + PER_FILE })), PROCESSES);
+  // the pathspecs of a process get half of the room that the environment leaves
+  const room = (ARGS - Buffer.byteLength(Object.entries(process.env).flat().join('\0'))) / 2;
+  return groups.some((specs) => Buffer.byteLength(specs.join('\0')) > room) ? WHOLE : groups;
+}
+
+const plans = new Map(); // repository and head -> the pathspecs of each grep process
+// ponytail: no eviction, a few hundred pathspecs per analyzed head
+function plan(repoDir, rev) {
+  const key = `${repoDir}\0${rev}`;
+  if (!plans.has(key)) plans.set(key, groupsOf(repoDir, rev).catch((err) => { plans.delete(key); throw err; }));
+  return plans.get(key);
+}
+
+// the review page asks for the plan early, so the first search does not wait for it
+export const warm = (review) => void plan(review.repo_dir, review.head).catch(() => {});
 
 // [{path, line, text}] of the lines at `rev` that match; opts: {regex, matchCase, word}; stops after `limit` lines
-async function grep(repoDir, rev, q, opts, { paths = [], limit = LIMIT, signal } = {}) {
-  const args = ['grep', '-n', '-z', '-I', opts.regex ? '-E' : '-F', ...(opts.matchCase ? [] : ['-i']), ...(opts.word ? ['-w'] : []), '-e', q, rev, '--', ...paths];
+// one git process for each list of pathspecs in groups
+async function grep(repoDir, rev, q, opts, { groups = WHOLE, limit = LIMIT, signal } = {}) {
+  const args = ['-c', 'grep.threads=2', 'grep', '-n', '-z', '-I', opts.regex ? '-E' : '-F', ...(opts.matchCase ? [] : ['-i']), ...(opts.word ? ['-w'] : []), '-e', q, rev, '--'];
   const out = [];
   const stop = new AbortController();
-  signal?.addEventListener('abort', () => stop.abort(), { once: true });
+  const stopped = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
   let full = false;
-  try {
-    const res = await run('git', args, {
-      cwd: repoDir, allowFail: true, signal: stop.signal,
-      onLine: (l) => {
-        if (out.length >= limit) { full = true; return stop.abort(); }
-        const [file, line, ...text] = l.split('\0');
-        out.push({ path: file.slice(rev.length + 1), line: +line, text: text.join('\0').slice(0, 400) });
-      },
-    });
-    // 1: no match; more: a bad pattern
-    if (res.code > 1) throw Object.assign(new Error(res.stderr.trim() || `git grep exited with code ${res.code}`), { status: 400 });
-  } catch (err) {
-    if (!(err instanceof Cancelled && full)) throw err;
-  }
+  await Promise.all(groups.map(async (paths) => {
+    try {
+      const res = await run('git', [...args, ...paths], {
+        cwd: repoDir, allowFail: true, signal: stopped,
+        onLine: (l) => {
+          if (out.length >= limit) { full = true; return stop.abort(); }
+          const [file, line, ...text] = l.split('\0');
+          out.push({ path: file.slice(rev.length + 1), line: +line, text: text.join('\0').slice(0, 400) });
+        },
+      });
+      // 1: no match; more: a bad pattern
+      if (res.code > 1) throw Object.assign(new Error(res.stderr.trim() || `git grep exited with code ${res.code}`), { status: 400 });
+    } catch (err) {
+      if (!(err instanceof Cancelled && full)) throw err;
+    }
+  }));
   return { hits: out, truncated: full };
 }
 
@@ -44,8 +104,8 @@ function group(hits, changed, related) {
 async function searchAll(review, q, opts, changed, related, signal) {
   const near = [...changed, ...related];
   const [all, mine] = await Promise.all([
-    grep(review.repo_dir, review.head, q, opts, { signal }),
-    near.length ? grep(review.repo_dir, review.head, q, opts, { paths: near.map((p) => `:(literal)${p}`), limit: Infinity, signal }) : { hits: [] },
+    plan(review.repo_dir, review.head).then((groups) => grep(review.repo_dir, review.head, q, opts, { groups, signal })),
+    near.length ? grep(review.repo_dir, review.head, q, opts, { groups: [near.map((p) => `:(literal)${p}`)], limit: Infinity, signal }) : { hits: [] },
   ]);
   const hits = [...mine.hits, ...all.hits];
   const files = group(hits, changed, related);

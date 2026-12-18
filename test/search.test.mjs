@@ -48,13 +48,16 @@ const NAMES = ['a', 'ab', 'ac', 'a b/c.txt', 'q[a', 'q[b', 'qz', 'r\\a', 'r\\b',
 // a heavy file, so that two light files share one pathspec, and three do not
 const HEAVY = ['heavy.txt', 'filler\n'.repeat(124000)];
 
+// the file system of macOS takes no file name that is not UTF-8
+const BYTE_NAMES = process.platform !== 'darwin';
+
 let fx, code, names, bytes, twice, many, t, text, cpp, odd, raw, dup, big;
 before(async () => {
   fx = makeFixture();
   code = codeRepo();
   names = treeRepo([...NAMES.map((n) => [n, 'needle\n']), HEAVY]);
   // two names that are not UTF-8, and both read as the same text
-  bytes = treeRepo([['good.txt', 'needle\n'], [Buffer.from([0x80]), 'needle\n'], [Buffer.from([0x81]), 'needle\n']]);
+  if (BYTE_NAMES) bytes = treeRepo([['good.txt', 'needle\n'], [Buffer.from([0x80]), 'needle\n'], [Buffer.from([0x81]), 'needle\n']]);
   // the name of the large file is the escaped form of the start of the two others
   twice = treeRepo([['q[a', 'needle\n'], ['q[b', 'needle\n'], ['q\\[*', 'needle\n'.repeat(3000) + 'filler\n'.repeat(430000)]]);
   // more path text below a name with a bracket than the arguments of one process can hold
@@ -64,10 +67,10 @@ before(async () => {
   cpp = (await t.api('POST', '/api/reviews', { dir: code.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
   odd = (await t.api('POST', '/api/reviews', { dir: names.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
   await t.waitDone(text);
-  raw = (await t.api('POST', '/api/reviews', { dir: bytes.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
+  if (BYTE_NAMES) raw = (await t.api('POST', '/api/reviews', { dir: bytes.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
   dup = (await t.api('POST', '/api/reviews', { dir: twice.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
   await t.waitDone(odd);
-  await t.waitDone(raw);
+  if (BYTE_NAMES) await t.waitDone(raw);
   big = (await t.api('POST', '/api/reviews', { dir: many.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
   await t.waitDone(dup);
   await t.waitDone(big);
@@ -78,7 +81,7 @@ after(async () => {
   fx.cleanup();
   code.cleanup();
   names.cleanup();
-  bytes.cleanup();
+  bytes?.cleanup();
   twice.cleanup();
   many.cleanup();
 });
@@ -126,7 +129,7 @@ test('a search finds each file once, whatever its name', async () => {
   assert.equal(res.total, NAMES.length);
 });
 
-test('a search reads the files with names that are not UTF-8', async () => {
+test('a search reads the files with names that are not UTF-8', { skip: !BYTE_NAMES && 'the file system of macOS takes no such name' }, async () => {
   assert.deepEqual(places(await search(raw, 'needle')), ['good.txt:1', '\ufffd:1']);
 });
 

@@ -18,7 +18,8 @@ function divide(files, n) {
   const walk = (list, start) => {
     const weight = list.reduce((sum, f) => sum + f.weight, 0);
     if (list.length === 1) return parts.push({ spec: `:(literal)${list[0].path}`, weight });
-    if (weight <= light) return parts.push({ spec: `${start.replace(/^:|[*?[\\]/g, '\\$&')}*`, weight });
+    // git also matches a pathspec by its literal text, so no escaped starts
+    if (weight <= light && !/^:|[*?[\\]/.test(start)) return parts.push({ spec: `${start}*`, weight });
     const longer = (path) => path.slice(0, start.length + (path.codePointAt(start.length) > 0xffff ? 2 : 1));
     for (const [next, sub] of Map.groupBy(list, (f) => longer(f.path))) walk(sub, next);
   };

@@ -25,55 +25,48 @@ function codeRepo() {
   return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
+// a repository with these files ([name, text]), and a pr branch that changes only marker.txt
+function treeRepo(files) {
+  const dir = mkdtempSync(join(tmpdir(), 'prreview-tree-'));
+  const env = { ...process.env, GIT_AUTHOR_NAME: 'Fx', GIT_AUTHOR_EMAIL: 'fx@example.com', GIT_COMMITTER_NAME: 'Fx', GIT_COMMITTER_EMAIL: 'fx@example.com', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+  const git = (...args) => execFileSync('git', args, { cwd: dir, env, stdio: 'ignore' });
+  git('init', '-q', '-b', 'master');
+  for (const [name, text] of [...files, ['marker.txt', 'base\n']]) {
+    // a name in bytes is not UTF-8
+    if (typeof name === 'string') mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(typeof name === 'string' ? join(dir, name) : Buffer.concat([Buffer.from(`${dir}/`), name]), text);
+  }
+  git('add', '-A'); git('commit', '-q', '-m', 'base');
+  git('checkout', '-q', '-b', 'pr');
+  writeFileSync(join(dir, 'marker.txt'), 'pr\n');
+  git('commit', '-q', '-am', 'pr');
+  return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
 // file names that are special in a pathspec, or that share a start
 const NAMES = ['a', 'ab', 'ac', 'a b/c.txt', 'q[a', 'q[b', 'qz', 'r\\a', 'r\\b', 'rz', ':ca', ':cb', ':z', 's*a', 's*b', 'sz', 't?a', 't?b', 'tz', 'dir/sub/deep.txt', 'dir/sub2/deep.txt', 'ü/😀x.txt', '😀y.txt', '😁z.txt'];
-function namesRepo() {
-  const dir = mkdtempSync(join(tmpdir(), 'prreview-names-'));
-  const env = { ...process.env, GIT_AUTHOR_NAME: 'Fx', GIT_AUTHOR_EMAIL: 'fx@example.com', GIT_COMMITTER_NAME: 'Fx', GIT_COMMITTER_EMAIL: 'fx@example.com', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
-  const git = (...args) => execFileSync('git', args, { cwd: dir, env, stdio: 'ignore' });
-  git('init', '-q', '-b', 'master');
-  for (const name of NAMES) {
-    mkdirSync(dirname(join(dir, name)), { recursive: true });
-    writeFileSync(join(dir, name), 'needle\n');
-  }
-  // a heavy file, so that two light files share one pathspec, and three do not
-  writeFileSync(join(dir, 'heavy.txt'), 'filler\n'.repeat(124000));
-  git('add', '-A'); git('commit', '-q', '-m', 'base');
-  git('checkout', '-q', '-b', 'pr');
-  writeFileSync(join(dir, 'a'), 'needle\nmore\n');
-  git('commit', '-q', '-am', 'pr');
-  return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
-}
+// a heavy file, so that two light files share one pathspec, and three do not
+const HEAVY = ['heavy.txt', 'filler\n'.repeat(124000)];
 
-// two file names that are not UTF-8, and both read as the same text
-function bytesRepo() {
-  const dir = mkdtempSync(join(tmpdir(), 'prreview-bytes-'));
-  const env = { ...process.env, GIT_AUTHOR_NAME: 'Fx', GIT_AUTHOR_EMAIL: 'fx@example.com', GIT_COMMITTER_NAME: 'Fx', GIT_COMMITTER_EMAIL: 'fx@example.com', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
-  const git = (...args) => execFileSync('git', args, { cwd: dir, env, stdio: 'ignore' });
-  git('init', '-q', '-b', 'master');
-  writeFileSync(join(dir, 'good.txt'), 'needle\n');
-  for (const byte of [0x80, 0x81]) writeFileSync(Buffer.concat([Buffer.from(`${dir}/`), Buffer.from([byte])]), 'needle\n');
-  git('add', '-A'); git('commit', '-q', '-m', 'base');
-  git('checkout', '-q', '-b', 'pr');
-  writeFileSync(join(dir, 'good.txt'), 'needle\nmore\n');
-  git('commit', '-q', '-am', 'pr');
-  return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
-}
-
-let fx, code, names, bytes, t, text, cpp, odd, raw;
+let fx, code, names, bytes, twice, t, text, cpp, odd, raw, dup;
 before(async () => {
   fx = makeFixture();
   code = codeRepo();
-  names = namesRepo();
-  bytes = bytesRepo();
+  names = treeRepo([...NAMES.map((n) => [n, 'needle\n']), HEAVY]);
+  // two names that are not UTF-8, and both read as the same text
+  bytes = treeRepo([['good.txt', 'needle\n'], [Buffer.from([0x80]), 'needle\n'], [Buffer.from([0x81]), 'needle\n']]);
+  // the name of the large file is the escaped form of the start of the two others
+  twice = treeRepo([['q[a', 'needle\n'], ['q[b', 'needle\n'], ['q\\[*', 'needle\n'.repeat(3000) + 'filler\n'.repeat(430000)]]);
   t = await startTestServer();
   text = (await t.api('POST', '/api/reviews', { dir: fx.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
   cpp = (await t.api('POST', '/api/reviews', { dir: code.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
   odd = (await t.api('POST', '/api/reviews', { dir: names.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
   await t.waitDone(text);
   raw = (await t.api('POST', '/api/reviews', { dir: bytes.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
+  dup = (await t.api('POST', '/api/reviews', { dir: twice.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
   await t.waitDone(odd);
   await t.waitDone(raw);
+  await t.waitDone(dup);
   await t.waitDone(cpp);
 });
 after(async () => {
@@ -82,6 +75,7 @@ after(async () => {
   code.cleanup();
   names.cleanup();
   bytes.cleanup();
+  twice.cleanup();
 });
 
 const search = (id, q, opts = '') => t.get(`/api/reviews/${id}/search?q=${encodeURIComponent(q)}${opts}`);
@@ -129,4 +123,10 @@ test('a search finds each file once, whatever its name', async () => {
 
 test('a search reads the files with names that are not UTF-8', async () => {
   assert.deepEqual(places(await search(raw, 'needle')), ['good.txt:1', '\ufffd:1']);
+});
+
+test('a search reads each file once, so the limit counts no line twice', async () => {
+  const res = await search(dup, 'needle');
+  assert.equal(res.total, 3002);
+  assert.equal(res.truncated, false);
 });

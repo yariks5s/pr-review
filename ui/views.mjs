@@ -211,6 +211,12 @@ export function overview(app) {
 
 // ---------- files ----------
 
+// marks all hunks of a file viewed, or not viewed
+async function markFile(app, f, viewed) {
+  for (const hk of f.hunks) await app.api('POST', `/api/reviews/${app.S.id}/viewed`, { hash: hk.hash, viewed });
+  await app.reload();
+}
+
 function changedFiles(app, tree, current) {
   const { S, h, index } = app;
   const ix = index();
@@ -231,8 +237,10 @@ function changedFiles(app, tree, current) {
         h('span', { className: 'dot', style: `background:${scores[f.path] == null ? 'var(--line)' : riskColor(scores[f.path])}` }),
         h('span', { className: `st ${f.status}` }, f.status),
         h('span', { className: 'name mono' }, f.path.split('/').pop()),
-        left && left < f.hunks.length ? h('span', { className: 'unviewed', title: 'hunks not viewed' }, left) : left === 0 && f.hunks.length ? h('span', { className: 'muted', title: 'all hunks viewed' }, '✓') : '',
-        h('span', { className: 'plus mono' }, `+${f.additions}`), h('span', { className: 'minus mono' }, `−${f.deletions}`)));
+        h('span', { className: 'plus mono' }, `+${f.additions}`), h('span', { className: 'minus mono' }, `−${f.deletions}`),
+        // a click on the check must not open the file
+        f.hunks.length ? h('input', { type: 'checkbox', checked: !left, indeterminate: left > 0 && left < f.hunks.length, title: left ? `${left} of ${f.hunks.length} hunks not viewed` : 'all hunks viewed',
+          onclick: (e) => { e.preventDefault(); e.stopPropagation(); markFile(app, f, left > 0); } }) : ''));
     }
   }
 }
@@ -490,7 +498,6 @@ export async function files(app, { refresh }) {
   const desc = (S.results.files?.files ?? []).find((x) => x.path === path);
   const host = h('div', { className: 'diffhost' });
   const bar = h('div', { className: 'riskbar' });
-  const viewedAll = f.hunks.length && f.hunks.every((hk) => ix.viewed.has(hk.hash));
   const questions = S.data.threads.filter((t) => t.kind === 'file' && t.anchor.file === path).length;
   const center = h('section', { id: 'center' },
     openTabs(app, path),
@@ -499,8 +506,7 @@ export async function files(app, { refresh }) {
       desc ? h('span', { className: 'ellipsis grow', title: desc.summary }, desc.summary) : h('span', { className: 'grow muted' }, 'No description yet.'),
       h('button', { className: 'ghost', title: 'Ask about this file', onclick: () => app.askDialog({ file: path }) }, 'Ask'),
       questions ? h('button', { className: 'ghost', title: 'The questions about this file', onclick: () => openSide(null) }, `Questions ${questions}`) : '',
-      f.status !== 'D' ? h('button', { className: 'ghost', title: 'Show the unchanged lines too', onclick: () => { S.wholeFile = !S.wholeFile; files(app, { refresh: false }); } }, S.wholeFile ? 'Changes only' : 'Whole file') : '',
-      h('button', { className: viewedAll ? 'ok' : '', title: 'Mark all hunks of the file viewed', onclick: async () => { for (const hk of f.hunks) await app.api('POST', `/api/reviews/${S.id}/viewed`, { hash: hk.hash, viewed: !viewedAll }); await app.reload(); } }, viewedAll ? '✓ Viewed' : 'Mark viewed')),
+      f.status !== 'D' ? h('button', { className: 'ghost', title: 'Show the unchanged lines too', onclick: () => { S.wholeFile = !S.wholeFile; files(app, { refresh: false }); } }, S.wholeFile ? 'Changes only' : 'Whole file') : ''),
     h('div', { className: 'diffwrap' }, host, bar));
   // the side panel opens from the risk bar, a link or j/k, and closes with × or Esc
   const sideGutter = gutter(app, 'side');

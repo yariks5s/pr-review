@@ -142,3 +142,14 @@ test('a search reads each file once, so the limit counts no line twice', async (
 test('a search works on a tree with more path text than the arguments of a process can hold', async () => {
   assert.deepEqual(places(await search(big, 'needle')), [`[src]/00000${'x'.repeat(180)}.txt:1`]);
 });
+
+test('a question about code comes with the definitions of the names that the code calls, also from other files', async () => {
+  const { body: thread } = await t.api('POST', `/api/reviews/${cpp}/threads`, { ranges: [{ path: 'use.cpp', side: 'additions', start: 3, end: 3 }], question: 'What does this call?' });
+  await t.until(async () => (await t.get(`/api/reviews/${cpp}`)).threads.find((x) => x.id === thread.id).messages.some((m) => m.role === 'assistant' && m.status !== 'running'));
+  const { prompt } = t.calls().filter((c) => c.bin === 'claude' && c.task === 'ask').at(-1);
+  // the place of the definition, and its body
+  assert.match(prompt, /^- area: Circle\.cpp:2 `double Circle::area\(\) const`$/m);
+  assert.match(prompt, /### Functions that the selection calls\narea at Circle\.cpp:2\n```cpp\n[^`]*return 3\.14 \* r \* r;/);
+  // a declaration is not a definition
+  assert.doesNotMatch(prompt, /^- area: (Base|Circle)\.h/m);
+});

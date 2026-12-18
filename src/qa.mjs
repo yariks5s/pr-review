@@ -10,6 +10,7 @@ import { runAgent } from './agents.mjs';
 import { latestOutputs, loadReview, stageSettings } from './pipeline.mjs';
 import { blameCommits } from './blame.mjs';
 import { findUsers, functionName, isTest } from './blast.mjs';
+import { definitions } from './search.mjs';
 
 const render = (name, vars) => readFileSync(join(APP, 'prompts', `${name}.md`), 'utf8').replace(/\{\{(\w+)\}\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
 
@@ -167,7 +168,28 @@ export class Questions {
   async pack(review, files, anchor) {
     if (anchor.file) return this.fileContext(review, files, anchor.file);
     if (anchor.scope === 'pr') return this.prContext(review, files);
-    return this.context(review, files, await this.facts(review, files, anchor.ranges));
+    return this.context(review, files, await this.defined(review, files, await this.facts(review, files, anchor.ranges)));
+  }
+
+  // where the tree defines the names of the selection, for a question to the AI
+  async defined(review, files, facts) {
+    const namesOf = (x) => [...new Set([...calledNames(x.selected), x.enclosing].filter(Boolean))];
+    const found = await definitions(review, [...new Set(facts.items.flatMap(namesOf))].slice(0, 12));
+    const changed = new Set(files.map((f) => f.path));
+    for (const x of facts.items) {
+      const shown = (p) => p.path === x.filePath && p.line >= x.shownRange[0] && p.line <= x.shownRange[1];
+      // the changed files first; a name with many definitions is too common to help
+      x.defined = namesOf(x).map((name) => ({ name, places: (found.get(name) ?? []).filter((p) => !shown(p)).toSorted((a, b) => changed.has(b.path) - changed.has(a.path)) }))
+        .filter((d) => d.places.length && d.places.length <= 8);
+      for (const d of x.defined) {
+        if (x.callees.length >= 3) break;
+        if (d.name === x.enclosing || x.callees.some((c) => c.name === d.name)) continue;
+        const [place] = d.places;
+        const body = functionAt((await facts.show(review.head, place.path)) ?? '', place.line);
+        if (body) x.callees.push({ name: d.name, file: place.path, line: place.line, body });
+      }
+    }
+    return facts;
   }
 
   async facts(review, files, ranges) {
@@ -266,6 +288,7 @@ export class Questions {
         f ? `File: ${f.status === 'A' ? 'added' : f.status === 'D' ? 'deleted' : f.status === 'R' ? `renamed from ${f.oldPath}` : 'modified'} by the PR${desc.get(f.path) ? `. ${desc.get(f.path).summary}` : ''}` : 'File: not changed by the PR.',
         `### Code around the selection (lines with > are selected)\n\`\`\`${lang}\n${around(x.content, r.start, r.end)}\n\`\`\``,
         x.callees.length ? `### Functions that the selection calls\n${x.callees.map((c) => `${c.name} at ${c.file}:${c.line}\n\`\`\`${lang}\n${c.body}\n\`\`\``).join('\n\n')}` : '',
+        x.defined.length ? `### Where the tree defines the names of the selection (a text search: it can be another symbol with the same name)\n${x.defined.flatMap((d) => d.places.slice(0, 3).map((p) => `- ${d.name}: ${p.path}:${p.line} \`${p.text.trim()}\``)).join('\n')}` : '',
         x.hunks.length ? `### Diff of the hunks here\n\`\`\`diff\n${x.hunks.map((h) => `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@ ${h.header}\n${clip(h.lines.join('\n'), 12000)}`).join('\n')}\n\`\`\`` : '### Diff of the hunks here\nThe PR does not change these lines.',
         x.cards.length ? `### Intent cards\n${x.cards.map((u) => [`${u.unit_id} ${u.title} (${u.kind}). What: ${u.what} Why [${u.why_source}]: ${u.why ?? 'unknown'}`,
           ...u.evidence.map((e) => `  quote from ${e.type} ${e.ref}: "${e.quote}"`), ...u.questions_for_author.map((q) => `  open question: ${q}`)].join('\n')).join('\n')}` : '',

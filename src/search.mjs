@@ -61,10 +61,10 @@ function plan(repoDir, rev) {
 // the review page asks for the plan early, so the first search does not wait for it
 export const warm = (review) => void plan(review.repo_dir, review.head).catch(() => {});
 
-// [{path, line, text}] of the lines at `rev` that match; opts: {regex, matchCase, word}; stops after `limit` lines
+// [{path, line, text}] of the lines at `rev` that match q, or one of a list; opts: {regex, matchCase, word}; stops after `limit` lines
 // one git process for each list of pathspecs in groups
 async function grep(repoDir, rev, q, opts, { groups = WHOLE, limit = LIMIT, signal } = {}) {
-  const args = ['-c', 'grep.threads=2', 'grep', '-n', '-z', '-I', opts.regex ? '-E' : '-F', ...(opts.matchCase ? [] : ['-i']), ...(opts.word ? ['-w'] : []), '-e', q, rev, '--'];
+  const args = ['-c', 'grep.threads=2', 'grep', '-n', '-z', '-I', opts.regex ? '-E' : '-F', ...(opts.matchCase ? [] : ['-i']), ...(opts.word ? ['-w'] : []), ...[q].flat().flatMap((x) => ['-e', x]), rev, '--'];
   const out = [];
   const stop = new AbortController();
   const stopped = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
@@ -142,6 +142,15 @@ function implementsRe(name) {
     new RegExp(`\\b${n}\\s*\\(.*\\)[^;{]*\\b(?:override|final)\\b`),
     new RegExp(`^\\s*(?:[\\w:<>,*&~\\[\\]]+\\s+)*[*&]*\\w+::${n}\\s*\\([^;]*$`),
   ];
+}
+
+// the lines of the tree that define each name: Map name -> [{path, line, text}]
+export async function definitions(review, names) {
+  const known = names.filter((n) => NAME.test(n));
+  if (!known.length) return new Map();
+  // one grep for all names; a common name has many lines, so the limit is high
+  const { hits } = await grep(review.repo_dir, review.head, known, { word: true, matchCase: true }, { groups: await plan(review.repo_dir, review.head), limit: 50000 });
+  return new Map(known.map((name) => [name, hits.filter((h) => definesRe(name).some((re) => re.test(h.text)))]));
 }
 
 export async function searchSymbol(review, query, changed, related, signal) {

@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeFixture } from './fixture.mjs';
 import { startTestServer } from './helpers.mjs';
@@ -37,15 +37,18 @@ before(async () => {
   t = await startTestServer();
   id = (await t.api('POST', '/api/reviews', { dir: fx.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
   await t.waitDone(id);
-  page = await openPage(bin, `${t.url}/#/r/${id}/files/a.txt`, HELPERS);
 });
 after(async () => {
-  await page?.close();
   await t?.close();
   fx?.cleanup();
 });
+// each test has its own page
+beforeEach(async () => { if (bin) page = await openPage(bin, `${t.url}/#/r/${id}/files/a.txt`, HELPERS); });
+afterEach(() => page?.close());
 
-test('in a browser: the diff of a file, the menu of the code and the find', { skip: !bin && 'no Chrome found: set CHROME_BIN' }, async () => {
+const skip = !bin && 'no Chrome found: set CHROME_BIN';
+
+test('in a browser: the diff of a file, the menu of the code and the find', { skip }, async () => {
   const at = await page.until('deep("[data-line]").length && nameAt()');
 
   // a click on a line opens no panel
@@ -67,4 +70,47 @@ test('in a browser: the diff of a file, the menu of the code and the find', { sk
   assert.match(await page.until('/ of /.test(document.querySelector(".findbox .fcount").textContent) && document.querySelector(".findbox .fcount").textContent'), /^1 of [1-9]/);
 
   assert.deepEqual(page.errors, []);
+});
+
+test('in a browser: the check of a file in the left panel marks its hunks viewed', { skip }, async () => {
+  const viewed = async () => (await t.get(`/api/reviews/${id}`)).viewed.length;
+  const hunks = (await t.get(`/api/reviews/${id}`)).files.find((f) => f.path === 'b.txt').hunks.length;
+  const box = '[...document.querySelectorAll("#rail a.file")].find((a) => a.textContent.includes("b.txt"))?.querySelector("input[type=checkbox]")';
+  // the list of the changed files, and the tree of all files
+  for (const mode of ['Changed', 'All files']) {
+    await page.mouse(await page.until(`middle([...document.querySelectorAll("#rail a")].find((a) => a.textContent === "${mode}").getBoundingClientRect())`));
+    await page.until(`${box} && !${box}.checked`);
+    assert.equal(await page.js('/Mark viewed/.test(document.querySelector(".filebar").textContent)'), false);
+
+    await page.mouse(await page.js(`middle(${box}.getBoundingClientRect())`));
+    await page.until(`${box}.checked`);
+    assert.equal(await viewed(), hunks, mode);
+    // the click on the check opens no other file
+    assert.equal(await page.js('location.hash'), `#/r/${id}/files/a.txt`);
+
+    await page.mouse(await page.js(`middle(${box}.getBoundingClientRect())`));
+    await page.until(`!${box}.checked`);
+    assert.equal(await viewed(), 0, mode);
+  }
+  assert.deepEqual(page.errors, []);
+});
+
+test('in a browser: the left panel stays at its place when a file gets its check', { skip }, async () => {
+  // a low window, so that the list of the files is longer than the panel
+  await page.resize(1400, 170);
+  const box = '[...document.querySelectorAll("#rail a.file")].find((a) => a.textContent.includes("new.txt"))?.querySelector("input[type=checkbox]")';
+  // the open file is a changed one, then one that the PR does not change
+  for (const open of ['a.txt', 'd.txt']) for (const mode of ['Changed', 'All files']) {
+    await page.js(`location.hash = "#/r/${id}/files/${open}"`);
+    await page.until(`document.querySelector(".filebar")?.textContent.includes("${open === 'd.txt' ? 'not changed in this PR' : 'Whole file'}")`);
+    await page.js('document.getElementById("rail").scrollTop = 0');
+    await page.mouse(await page.until(`middle([...document.querySelectorAll("#rail a")].find((a) => a.textContent === "${mode}").getBoundingClientRect())`));
+    await page.until(`${box} && !${box}.checked`);
+    const top = await page.until('(document.getElementById("rail").scrollTop = 1000) && document.getElementById("rail").scrollTop');
+    await page.mouse(await page.js(`middle(${box}.getBoundingClientRect())`));
+    await page.until(`${box}.checked`);
+    assert.equal(await page.js('document.getElementById("rail").scrollTop'), top, `${open}, ${mode}`);
+    await page.mouse(await page.js(`middle(${box}.getBoundingClientRect())`));
+    await page.until(`!${box}.checked`);
+  }
 });

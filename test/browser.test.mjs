@@ -98,16 +98,18 @@ test('in a browser: the check of a file in the left panel marks its hunks viewed
 test('in a browser: the left panel stays at its place when a file gets its check', { skip }, async () => {
   // a low window, so that the list of the files is longer than the panel
   await page.resize(1400, 170);
-  await page.until('!!document.getElementById("rail")');
   const box = '[...document.querySelectorAll("#rail a.file")].find((a) => a.textContent.includes("new.txt"))?.querySelector("input[type=checkbox]")';
-  for (const mode of ['Changed', 'All files']) {
+  // the open file is a changed one, then one that the PR does not change
+  for (const open of ['a.txt', 'd.txt']) for (const mode of ['Changed', 'All files']) {
+    await page.js(`location.hash = "#/r/${id}/files/${open}"`);
+    await page.until(`document.querySelector(".filebar")?.textContent.includes("${open === 'd.txt' ? 'not changed in this PR' : 'Whole file'}")`);
     await page.js('document.getElementById("rail").scrollTop = 0');
     await page.mouse(await page.until(`middle([...document.querySelectorAll("#rail a")].find((a) => a.textContent === "${mode}").getBoundingClientRect())`));
     await page.until(`${box} && !${box}.checked`);
     const top = await page.until('(document.getElementById("rail").scrollTop = 1000) && document.getElementById("rail").scrollTop');
     await page.mouse(await page.js(`middle(${box}.getBoundingClientRect())`));
     await page.until(`${box}.checked`);
-    assert.equal(await page.js('document.getElementById("rail").scrollTop'), top, mode);
+    assert.equal(await page.js('document.getElementById("rail").scrollTop'), top, `${open}, ${mode}`);
     await page.mouse(await page.js(`middle(${box}.getBoundingClientRect())`));
     await page.until(`!${box}.checked`);
   }

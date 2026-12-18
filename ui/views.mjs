@@ -63,8 +63,7 @@ const TOOLS = [['history', 'History'], ['rounds', 'Since my review'], ['blast', 
 const lastStory = new Map(); // review id -> the hash of the last story page
 
 // the rail: the story (overview, bugs and the steps), or the files
-// top: the scroll position to keep, for a rail that replaces the one on the page
-function rail(app, current, top) {
+function rail(app, current) {
   const { S, h, index } = app;
   const mode = SEARCH.open ? 'search' : S.tab === 'files' ? 'files' : 'story';
   if (S.tab !== 'files') lastStory.set(S.id, location.hash);
@@ -87,8 +86,16 @@ function rail(app, current, top) {
     nav.append(h('div', { className: 'subseg' },
       h('a', { className: tree === 'changed' ? 'on' : '', onclick: () => set('changed') }, 'Changed'),
       h('a', { className: tree === 'all' ? 'on' : '', onclick: () => set('all') }, 'All files')));
+    // the same list for the same open file keeps its scroll position
+    nav.shows = `${tree} ${current}`;
+    const old = app.$('rail');
+    const top = old?.shows === nav.shows ? old.scrollTop : null;
     if (tree === 'all') explorer(app, nav, current, top);
-    else changedFiles(app, nav, current);
+    else {
+      changedFiles(app, nav, current);
+      // the rail is not on the page yet
+      if (top != null) queueMicrotask(() => (nav.scrollTop = top));
+    }
     return nav;
   }
   const ix = index();
@@ -496,9 +503,7 @@ export async function files(app, { refresh }) {
   // a refresh keeps the diff and replaces the tree and the side panel
   if (refresh && ON.view && ON.path === path && ON.style === S.style && S.data.review.head === ON.head && ON.target === target) {
     const file = await app.fileData(path);
-    const { scrollTop } = app.$('rail');
-    app.$('rail').replaceWith(rail(app, path, scrollTop));
-    app.$('rail').scrollTop = scrollTop;
+    app.$('rail').replaceWith(rail(app, path));
     if (ON.sideOpen) app.$('side').replaceWith(sidePanel(app, path, ON.hunk, file, ON.closeSide));
     ON.view.setNotes(fileNotes(app, path, file));
     return;

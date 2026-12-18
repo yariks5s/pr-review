@@ -45,17 +45,35 @@ function namesRepo() {
   return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-let fx, code, names, t, text, cpp, odd;
+// two file names that are not UTF-8, and both read as the same text
+function bytesRepo() {
+  const dir = mkdtempSync(join(tmpdir(), 'prreview-bytes-'));
+  const env = { ...process.env, GIT_AUTHOR_NAME: 'Fx', GIT_AUTHOR_EMAIL: 'fx@example.com', GIT_COMMITTER_NAME: 'Fx', GIT_COMMITTER_EMAIL: 'fx@example.com', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+  const git = (...args) => execFileSync('git', args, { cwd: dir, env, stdio: 'ignore' });
+  git('init', '-q', '-b', 'master');
+  writeFileSync(join(dir, 'good.txt'), 'needle\n');
+  for (const byte of [0x80, 0x81]) writeFileSync(Buffer.concat([Buffer.from(`${dir}/`), Buffer.from([byte])]), 'needle\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'base');
+  git('checkout', '-q', '-b', 'pr');
+  writeFileSync(join(dir, 'good.txt'), 'needle\nmore\n');
+  git('commit', '-q', '-am', 'pr');
+  return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+let fx, code, names, bytes, t, text, cpp, odd, raw;
 before(async () => {
   fx = makeFixture();
   code = codeRepo();
   names = namesRepo();
+  bytes = bytesRepo();
   t = await startTestServer();
   text = (await t.api('POST', '/api/reviews', { dir: fx.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
   cpp = (await t.api('POST', '/api/reviews', { dir: code.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
   odd = (await t.api('POST', '/api/reviews', { dir: names.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
   await t.waitDone(text);
+  raw = (await t.api('POST', '/api/reviews', { dir: bytes.dir, base: 'master', head: 'pr', pipeline: 'quick' })).body.id;
   await t.waitDone(odd);
+  await t.waitDone(raw);
   await t.waitDone(cpp);
 });
 after(async () => {
@@ -63,6 +81,7 @@ after(async () => {
   fx.cleanup();
   code.cleanup();
   names.cleanup();
+  bytes.cleanup();
 });
 
 const search = (id, q, opts = '') => t.get(`/api/reviews/${id}/search?q=${encodeURIComponent(q)}${opts}`);
@@ -106,4 +125,8 @@ test('a search finds each file once, whatever its name', async () => {
   const res = await search(odd, 'needle');
   assert.deepEqual(places(res).sort(), NAMES.map((n) => `${n}:1`).sort());
   assert.equal(res.total, NAMES.length);
+});
+
+test('a search reads the files with names that are not UTF-8', async () => {
+  assert.deepEqual(places(await search(raw, 'needle')), ['good.txt:1', '\ufffd:1']);
 });

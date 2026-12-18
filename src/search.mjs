@@ -37,7 +37,8 @@ const plans = new Map(); // repository and head -> the pathspecs of each grep pr
 function plan(repoDir, rev) {
   const key = `${repoDir}\0${rev}`;
   if (!plans.has(key)) plans.set(key, gitIn(repoDir)('ls-tree', '-r', '-l', '-z', rev)
-    .then((out) => divide(out.split('\0').map((l) => /^\d+ blob \w+ +(\d+)\t(.*)$/s.exec(l)).filter(Boolean).map((m) => ({ path: m[2], weight: +m[1] + PER_FILE })), PROCESSES))
+    // a name that is not utf-8 cannot be a pathspec, so one process takes the whole tree
+    .then((out) => (out.includes('\ufffd') ? [[]] : divide(out.split('\0').map((l) => /^\d+ blob \w+ +(\d+)\t(.*)$/s.exec(l)).filter(Boolean).map((m) => ({ path: m[2], weight: +m[1] + PER_FILE })), PROCESSES)))
     .catch((err) => { plans.delete(key); throw err; }));
   return plans.get(key);
 }

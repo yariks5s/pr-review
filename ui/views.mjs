@@ -217,6 +217,15 @@ async function markFile(app, f, viewed) {
   await app.reload();
 }
 
+// the check of a changed file in the left panel: all its hunks viewed, some, or none
+function fileCheck(app, f, viewed) {
+  if (!f?.hunks.length) return '';
+  const left = f.hunks.filter((hk) => !viewed.has(hk.hash)).length;
+  // a click on the check must not open the file
+  return app.h('input', { type: 'checkbox', checked: !left, indeterminate: left > 0 && left < f.hunks.length, title: left ? `${left} of ${f.hunks.length} hunks not viewed` : 'all hunks viewed',
+    onclick: (e) => { e.preventDefault(); e.stopPropagation(); markFile(app, f, left > 0); } });
+}
+
 function changedFiles(app, tree, current) {
   const { S, h, index } = app;
   const ix = index();
@@ -231,16 +240,12 @@ function changedFiles(app, tree, current) {
   for (const [dir, list] of byDir) {
     if (dir) tree.append(h('div', { className: 'dir mono ellipsis', title: dir }, `${dir}/`));
     for (const f of list) {
-      const left = f.hunks.filter((hk) => !ix.viewed.has(hk.hash)).length;
       const d = desc.get(f.path);
       tree.append(h('a', { className: `file${f.path === current ? ' on' : ''}`, href: app.link('files', f.path), title: `${f.oldPath ? `${f.oldPath} → ` : ''}${f.path}${d ? `\n\n${d.summary}\n(${d.kind})` : ''}${scores[f.path] != null ? `\nrisk: ${scores[f.path]}` : ''}` },
         h('span', { className: 'dot', style: `background:${scores[f.path] == null ? 'var(--line)' : riskColor(scores[f.path])}` }),
         h('span', { className: `st ${f.status}` }, f.status),
         h('span', { className: 'name mono' }, f.path.split('/').pop()),
-        h('span', { className: 'plus mono' }, `+${f.additions}`), h('span', { className: 'minus mono' }, `−${f.deletions}`),
-        // a click on the check must not open the file
-        f.hunks.length ? h('input', { type: 'checkbox', checked: !left, indeterminate: left > 0 && left < f.hunks.length, title: left ? `${left} of ${f.hunks.length} hunks not viewed` : 'all hunks viewed',
-          onclick: (e) => { e.preventDefault(); e.stopPropagation(); markFile(app, f, left > 0); } }) : ''));
+        h('span', { className: 'plus mono' }, `+${f.additions}`), h('span', { className: 'minus mono' }, `−${f.deletions}`), fileCheck(app, f, ix.viewed)));
     }
   }
 }
@@ -250,6 +255,7 @@ const lsCache = new Map(); // "review:head:dir" -> entries
 const expandedKey = (app) => `expanded:${app.S.id}`;
 function explorer(app, tree, current) {
   const { S, h, api } = app;
+  const { viewed } = app.index();
   let open;
   try { open = new Set(JSON.parse(localStorage.getItem(expandedKey(app)) ?? '[]')); } catch { open = new Set(); }
   if (current) for (let i = current.indexOf('/'); i > 0; i = current.indexOf('/', i + 1)) open.add(current.slice(0, i));
@@ -279,7 +285,8 @@ function explorer(app, tree, current) {
         into.append(h('div', { className: 'file entry muted', style: pad, title: `${e.path} is a submodule` }, h('span', { className: 'chev' }, ''), h('span', { className: 'name mono' }, `${e.name} (submodule)`)));
       } else {
         into.append(h('a', { className: `file entry${e.path === current ? ' on' : ''}`, style: pad, href: app.link('files', e.path), title: e.path },
-          h('span', { className: 'chev' }, ''), h('span', { className: `name mono${e.changed ? ' changed' : ''}` }, e.name), e.changed ? h('span', { className: 'unviewed', title: 'changed by the PR' }, '●') : ''));
+          h('span', { className: 'chev' }, ''), h('span', { className: `name mono${e.changed ? ' changed' : ''}` }, e.name), e.changed ? h('span', { className: 'unviewed', title: 'changed by the PR' }, '●') : '',
+          fileCheck(app, S.data.files.find((f) => f.path === e.path), viewed)));
       }
     }
   };

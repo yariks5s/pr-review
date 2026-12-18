@@ -76,17 +76,21 @@ test('in a browser: the check of a file in the left panel marks its hunks viewed
   const viewed = async () => (await t.get(`/api/reviews/${id}`)).viewed.length;
   const hunks = (await t.get(`/api/reviews/${id}`)).files.find((f) => f.path === 'b.txt').hunks.length;
   const box = '[...document.querySelectorAll("#rail a.file")].find((a) => a.textContent.includes("b.txt"))?.querySelector("input[type=checkbox]")';
-  await page.until(`${box} && !${box}.checked`);
-  assert.equal(await page.js('/Mark viewed/.test(document.querySelector(".filebar").textContent)'), false);
+  // the list of the changed files, and the tree of all files
+  for (const mode of ['Changed', 'All files']) {
+    await page.mouse(await page.until(`middle([...document.querySelectorAll("#rail a")].find((a) => a.textContent === "${mode}").getBoundingClientRect())`));
+    await page.until(`${box} && !${box}.checked`);
+    assert.equal(await page.js('/Mark viewed/.test(document.querySelector(".filebar").textContent)'), false);
 
-  await page.mouse(await page.js(`middle(${box}.getBoundingClientRect())`));
-  await page.until(`${box}.checked`);
-  assert.equal(await viewed(), hunks);
-  // the click on the check opens no other file
-  assert.equal(await page.js('location.hash'), `#/r/${id}/files/a.txt`);
+    await page.mouse(await page.js(`middle(${box}.getBoundingClientRect())`));
+    await page.until(`${box}.checked`);
+    assert.equal(await viewed(), hunks, mode);
+    // the click on the check opens no other file
+    assert.equal(await page.js('location.hash'), `#/r/${id}/files/a.txt`);
 
-  await page.mouse(await page.js(`middle(${box}.getBoundingClientRect())`));
-  await page.until(`!${box}.checked`);
-  assert.equal(await viewed(), 0);
+    await page.mouse(await page.js(`middle(${box}.getBoundingClientRect())`));
+    await page.until(`!${box}.checked`);
+    assert.equal(await viewed(), 0, mode);
+  }
   assert.deepEqual(page.errors, []);
 });

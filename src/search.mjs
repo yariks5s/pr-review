@@ -63,7 +63,7 @@ export const warm = (review) => void plan(review.repo_dir, review.head).catch(()
 
 // [{path, line, text}] of the lines at `rev` that match q, or one of a list; opts: {regex, matchCase, word}; stops after `limit` lines
 // one git process for each list of pathspecs in groups
-async function grep(repoDir, rev, q, opts, { groups = WHOLE, limit = LIMIT, signal } = {}) {
+async function grep(repoDir, rev, q, opts, { groups = WHOLE, limit = LIMIT, signal, keep } = {}) {
   const args = ['-c', 'grep.threads=2', 'grep', '-n', '-z', '-I', opts.regex ? '-E' : '-F', ...(opts.matchCase ? [] : ['-i']), ...(opts.word ? ['-w'] : []), ...[q].flat().flatMap((x) => ['-e', x]), rev, '--'];
   const out = [];
   const stop = new AbortController();
@@ -75,8 +75,9 @@ async function grep(repoDir, rev, q, opts, { groups = WHOLE, limit = LIMIT, sign
         cwd: repoDir, allowFail: true, signal: stopped,
         onLine: (l) => {
           if (out.length >= limit) { full = true; return stop.abort(); }
-          const [file, line, ...text] = l.split('\0');
-          out.push({ path: file.slice(rev.length + 1), line: +line, text: text.join('\0').slice(0, 400) });
+          const [file, line, ...rest] = l.split('\0');
+          const text = rest.join('\0').slice(0, 400);
+          if (!keep || keep(text)) out.push({ path: file.slice(rev.length + 1), line: +line, text });
         },
       });
       // 1: no match; more: a bad pattern
@@ -146,14 +147,12 @@ function implementsRe(name) {
 
 // the lines of the tree of a commit that define each name: Map name -> [{path, line, text}]
 export async function definitions(repoDir, rev, names) {
-  const known = names.filter((n) => NAME.test(n));
+  const known = names.filter((n) => NAME.test(n)).map((name) => [name, definesRe(name)]);
   if (!known.length) return new Map();
-  // one grep for all names; a common name has many lines, so the limit is high
-  const { hits } = await grep(repoDir, rev, known, { word: true, matchCase: true }, { groups: await plan(repoDir, rev), limit: 50000 });
-  return new Map(known.map((name) => {
-    const defines = definesRe(name);
-    return [name, hits.filter((h) => defines.some((re) => re.test(h.text)))];
-  }));
+  // a common name is in very many lines, so the search keeps only the lines that define a name
+  const keep = (text) => known.some(([name, defines]) => text.includes(name) && defines.some((re) => re.test(text)));
+  const { hits } = await grep(repoDir, rev, known.map(([name]) => name), { word: true, matchCase: true }, { groups: await plan(repoDir, rev), limit: 50000, keep });
+  return new Map(known.map(([name, defines]) => [name, hits.filter((h) => defines.some((re) => re.test(h.text)))]));
 }
 
 export async function searchSymbol(review, query, changed, related, signal) {
